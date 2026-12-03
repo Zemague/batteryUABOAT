@@ -1,0 +1,1230 @@
+# -*- coding: utf-8 -*-
+"""
+UABoat · Monaco Energy Class 2027
+Bateria 15S8P num só módulo plano · v3 com pormenor (fixações ISO roscadas, corpos dos datasheets) · lista v2, célula BYD FC46120 (LiFePO4, 3,2 V / 24,5 Ah típ.) (LFP)
+
+Modelo de visualização gerado a partir do "LFP battery pack designer" (batterydesigner.html)
+e do export message.txt. Não serve para simulação.
+
+Eixos:  X = ao longo da fila (8 células em paralelo)
+        Y = entre filas (S1 em Y máx., S15 em Y mín.), igual à vista "Top face" do designer.
+            Compartimentos BMS e conectores em Y < 0, do lado do S15 (+), como no sketch da equipa.
+        Z = eixo das células; + na face de cima, - na de baixo, igual ao "Stack-up"
+
+Regulamento: Monaco Energy Class Technical Rules 2027.1 (ver grupo "Requisitos do regulamento").
+
+Correr: FreeCAD > Macro > Macros... > Executar, ou na consola Python:
+        exec(open(r"<caminho>/bateria_15S8P_v3.FCMacro", encoding="utf-8").read())
+"""
+
+import os
+import FreeCAD as App
+import Part
+from FreeCAD import Vector as V
+
+# ------------------------------------------------------------------ parâmetros (do designer)
+# Célula
+D = 46.3          # diâmetro (mm) · BYD FC46120: Ø46,30 ± 0,25
+H = 120.2         # altura (mm) · 120,20 ± 0,30
+# Configuração
+S = 15            # filas em série por módulo
+P = 8             # células por fila (paralelo)
+N = 1             # módulos empilhados ao longo do eixo da célula, ligados em série
+GAP = 47.6 - D    # folga entre células (mantém o passo de 47,6 mm do designer)
+MG = 5.0          # margem lateral
+# Barramentos e juntas
+BW = 20.0         # largura dos busbars (lista v2: cobre 20 × 2 mm = 40 mm²)
+BT = 2.0          # espessura dos busbars (lista v2)
+TC = 5.0          # altura das ferragens por topo: anilha ISO 7089 M6 (1,6) + cabeça ISO 7380 M6 (3,3) → 5 mm
+                  # (v2 tinha 1 mm, que não chega para parafusos reais: a caixa sobe 8 mm)
+EI = 0.3          # isolamento de topo, por topo
+TI = 0.5          # isolador entre módulos (só conta se N > 1)
+TAP = "c"         # tap da tira terminal: "c" = ao centro (patilha sai para fora em Y), "e" = numa ponta (patilha em +X)
+WALL = 3.0        # parede/tampa da caixa, por topo
+LINER = 1.0       # isolamento entre ferragens e caixa, em cima e em baixo (FR4/PC; não está no designer)
+GASKET = 2.0      # junta EPDM entre paredes e tampas (IP56; não está no designer)
+# Ligações
+A_LINK = 200.0 / 4.0   # secção da ligação série entre módulos (Ibus/J), só se N > 1
+# Potência e compartimentos (não vêm do designer; dimensões de trabalho, a confirmar)
+BAR_W, BAR_T = 20.0, 2.5   # barra de cobre 50 mm² (doc. topologia: 4 A/mm² a 200 A)
+CH_W = 15.0                # canal lateral (+X) para a barra de retorno - e a cablagem de balanceamento
+BMS_L = 230.0              # comprimento (Y) da divisão 2 (BMS, proteções, distribuição)
+CON_L = 70.0               # comprimento (Y) da divisão 3 (conectores)
+SENSE_D = 2.0              # fios de balanceamento
+# Detalhes só visuais (não estão no designer)
+BOLT_D = 12.0          # Ø cabeça de parafuso / anilha
+HOLE_D = 6.5           # furo na placa (M6)
+EI_HOLE_D = 14.0       # janela no isolamento para o polo
+CAP_D = 14.0           # Ø do polo positivo saliente
+CAP_H = EI             # o polo positivo enche a janela do isolamento
+TAB_L = 20.0           # patilha terminal para lá da tira
+TAB_W = 30.0
+TAB_HOLE_D = 8.5       # M8 para olhal / barra
+LINK_T = 2.7           # espessura da barra de ligação série (-> altura = A_LINK / LINK_T)
+
+# ------------------------------------------------------------------ geometria derivada
+p = D + GAP                    # passo
+rs = p                         # passo entre filas (grelha quadrada)
+Lrow = (P - 1) * p + D         # 379.8
+Wcells = D + (S - 1) * rs      # 237.0
+Le = Lrow + 2 * MG             # 389.8
+We = Wcells + 2 * MG           # 247.0
+Hm = H + 2 * EI + 2 * (BT + TC)        # 126.56 por módulo
+T = 2 * WALL + N * Hm + (N - 1) * TI + 2 * LINER + GASKET   # designer 130.72 + liners + junta
+
+def xc(j):
+    return MG + D / 2 + j * p
+
+def yc(i):  # i = 0 -> S1 (Y máximo), i = S-1 -> S5
+    return We - MG - D / 2 - i * rs
+
+X_STRIP_END = MG + Lrow
+
+# Poço térmico para o sensor da organização (ENERGY_REQ_182): tubo isolante fechado no fundo,
+# no interstício entre S7/S8 e as colunas 4/5 (núcleo do pack). Ø interior 4 mm >= 3.2 mm.
+TW_X = (xc(P // 2 - 1) + xc(P // 2)) / 2
+TW_Y = (yc(S // 2 - 1) + yc(S // 2)) / 2
+TW_OD, TW_ID = 6.0, 4.0
+X_TAB_END = X_STRIP_END + TAB_L
+
+def face_plates(ftype):
+    """Igual a facePlates() do designer. tipo 0: (0,1),(2,3)..; tipo 1: (0), (1,2),(3,4).."""
+    o = []
+    if ftype == 0:
+        for r in range(0, S, 2):
+            o.append((r, min(r + 1, S - 1)))
+    else:
+        o.append((0, 0))
+        for r in range(1, S, 2):
+            o.append((r, min(r + 1, S - 1)))
+    res = []
+    for a, b in o:
+        pol = None if a != b else ('-' if (ftype == 1 and a == 0) else '+')
+        res.append((a, b, pol))
+    return res
+
+PLUS_TYPE = 1 if S % 2 == 0 else 0   # face que leva o terminal +; o - está sempre na face tipo 1
+
+# Camadas em Z (Z cresce para cima; o designer mede de cima para baixo)
+def module_z(m):
+    """Cotas Z (FreeCAD) das camadas do módulo m (0 = topo)."""
+    zt = T - WALL - GASKET - LINER - m * (Hm + TI)      # topo do módulo
+    z = {}
+    z['con_top'] = (zt - TC, zt)
+    z['cu_top'] = (zt - TC - BT, zt - TC)
+    z['ei_top'] = (zt - TC - BT - EI, zt - TC - BT)
+    z['cell'] = (z['ei_top'][0] - H, z['ei_top'][0])
+    z['ei_bot'] = (z['cell'][0] - EI, z['cell'][0])
+    z['cu_bot'] = (z['ei_bot'][0] - BT, z['ei_bot'][0])
+    z['con_bot'] = (z['cu_bot'][0] - TC, z['cu_bot'][0])
+    z['ins'] = (z['con_bot'][0] - TI, z['con_bot'][0])   # isolador abaixo (se houver módulo seguinte)
+    return z
+
+# Faces: a face de cima de cada módulo é tipo 0 e a de baixo tipo 1 (módulos todos com a mesma orientação, em série)
+FACE_TYPE = {'top': 0, 'bot': 1}
+
+# ------------------------------------------------------------------ cores
+C_CELL = (0.33, 0.47, 0.70)
+C_CAP = (0.85, 0.15, 0.15)
+C_CU = (0.72, 0.41, 0.18)
+C_CON = (0.12, 0.54, 0.44)
+C_BOLT = (0.62, 0.63, 0.66)
+C_EI = (0.93, 0.84, 0.56)
+C_INS = (0.85, 0.66, 0.18)
+C_WALL = (0.49, 0.53, 0.58)
+C_RED = (0.80, 0.10, 0.10)
+C_BLACK = (0.10, 0.10, 0.10)
+C_BMS = (0.15, 0.45, 0.25)
+C_FUSE = (0.95, 0.75, 0.10)
+C_SHUNT = (0.55, 0.55, 0.60)
+C_WIRE = (0.95, 0.95, 0.95)
+C_SIG = (0.20, 0.20, 0.22)
+C_LID_BMS = (0.35, 0.55, 0.75)
+
+# ------------------------------------------------------------------ documento
+doc = App.newDocument("Bateria_%dS%dP" % (S * N, P))
+GUI = App.GuiUp
+if GUI:
+    import FreeCADGui as Gui
+
+def add(name, shape, color, group=None, label=None, transp=0):
+    o = doc.addObject("Part::Feature", name)
+    o.Shape = shape
+    if label:
+        o.Label = label
+    if GUI and o.ViewObject:
+        o.ViewObject.ShapeColor = color
+        if transp:
+            o.ViewObject.Transparency = transp
+    if group is not None:
+        group.addObject(o)
+    return o
+
+def grp(name, label, parent=None):
+    g = doc.addObject("App::DocumentObjectGroup", name)
+    g.Label = label
+    if parent is not None:
+        parent.addObject(g)
+    return g
+
+def box(x0, x1, y0, y1, z0, z1):
+    return Part.makeBox(x1 - x0, y1 - y0, z1 - z0, V(x0, y0, z0))
+
+def cyl_z(x, y, z0, z1, d):
+    return Part.makeCylinder(d / 2, z1 - z0, V(x, y, z0), V(0, 0, 1))
+
+root = grp("Bateria", u"Bateria %dS%dP v3 · BYD FC46120 · Orion Jr.2" % (S * N, P))
+
+# ------------------------------------------------------------------ módulos
+tap_pos = {}   # (m, 'top'/'bot') -> (x, y do furo da patilha, z0, z1 da placa, polaridade)
+
+for m in range(N):
+    z = module_z(m)
+    gm = grp("Modulo_%d" % (m + 1), u"Módulo %d (%dS%dP)" % (m + 1, S, P), root)
+    gc = grp("M%d_Celulas" % (m + 1), u"M%d · Células" % (m + 1), gm)
+
+    # Células: S1, S3, S5 com + para cima; S2, S4 com + para baixo
+    caps = []
+    for i in range(S):
+        gr = grp("M%d_S%d" % (m + 1, i + 1), u"M%d · Fila S%d (%s)" % (m + 1, i + 1, "+ cima" if i % 2 == 0 else "+ baixo"), gc)
+        plus_up = (i % 2 == 0)
+        for j in range(P):
+            c0, c1 = z['cell']
+            if plus_up:
+                body = cyl_z(xc(j), yc(i), c0, c1 - CAP_H, D)
+                cap = cyl_z(xc(j), yc(i), c1 - CAP_H, c1, CAP_D)
+            else:
+                body = cyl_z(xc(j), yc(i), c0 + CAP_H, c1, D)
+                cap = cyl_z(xc(j), yc(i), c0, c0 + CAP_H, CAP_D)
+            add("M%d_S%d_C%d" % (m + 1, i + 1, j + 1), body, C_CELL, gr,
+                u"M%d S%d P%d · BYD FC46120" % (m + 1, i + 1, j + 1))
+            caps.append(cap)
+    add("M%d_Polos_pos" % (m + 1), Part.makeCompound(caps), C_CAP, gc, u"M%d · Polos +" % (m + 1))
+
+    # Isolamento de topo (folha com janelas nos polos), placas, ferragens
+    for side in ('top', 'bot'):
+        ftype = FACE_TYPE[side]
+        tag = u"cima" if side == 'top' else u"baixo"
+        gf = grp("M%d_Face_%s" % (m + 1, side), u"M%d · Face de %s (tipo %d)" % (m + 1, tag, ftype), gm)
+
+        e0, e1 = z['ei_' + side]
+        sheet = box(MG, MG + Lrow, MG, MG + Wcells, e0, e1)
+        holes = [cyl_z(xc(j), yc(i), e0 - 1, e1 + 1, EI_HOLE_D) for i in range(S) for j in range(P)]
+        if side == 'top' and m == 0:
+            holes.append(cyl_z(TW_X, TW_Y, e0 - 1, e1 + 1, TW_OD + 2))
+        add("M%d_Isol_%s" % (m + 1, side), sheet.cut(Part.makeCompound(holes)), C_EI, gf,
+            u"M%d · Isolamento de topo %s 0.3 mm" % (m + 1, tag))
+
+        b0, b1 = z['cu_' + side]
+        for (a, b, pol) in face_plates(ftype):
+            # busbars 20×2 em escada: uma tira ao longo de cada fila (paralelo) + uma travessa por coluna (série)
+            ya, yb = yc(a), yc(b)
+            rows = sorted(set((a, b)))
+            parts = [box(MG, X_STRIP_END, yc(r) - BW / 2, yc(r) + BW / 2, b0, b1) for r in rows]
+            if a != b:
+                ylo, yhi = min(ya, yb), max(ya, yb)
+                parts += [box(xc(j) - BW / 2, xc(j) + BW / 2, ylo, yhi, b0, b1) for j in range(P)]
+            ph = [cyl_z(xc(j), yc(r), b0 - 1, b1 + 1, HOLE_D) for r in rows for j in range(P)]
+            if pol:
+                # patilha a meio da tira, a sair para fora do pack em Y (designer: tap "At the centre")
+                sg = 1 if ya > We / 2 else -1
+                xm = MG + Lrow / 2
+                y_in, y_out = ya + sg * (BW / 2 - 1), ya + sg * (D / 2 + 1 + TAB_L)
+                parts.append(box(xm - TAB_W / 2, xm + TAB_W / 2, min(y_in, y_out), max(y_in, y_out), b0, b1))
+                hx, hy = xm, ya + sg * (D / 2 + 1 + TAB_L / 2)
+                ph.append(cyl_z(hx, hy, b0 - 1, b1 + 1, TAB_HOLE_D))
+                tap_pos[(m, side)] = (hx, hy, b0, b1, pol)
+                nm, lb = "M%d_Tira_%s" % (m + 1, 'pos' if pol == '+' else 'neg'), \
+                    u"M%d · Busbar terminal %s (S%d) %gx%g mm, tap ao centro" % (m + 1, pol, a + 1, BW, BT)
+            else:
+                nm, lb = "M%d_Ponte_S%d_S%d_%s" % (m + 1, a + 1, b + 1, side), \
+                    u"M%d · Busbars S%d–S%d (%s): 2 tiras + 8 travessas %gx%g mm" % (m + 1, a + 1, b + 1, tag, BW, BT)
+            pl = parts[0].multiFuse(parts[1:]).removeSplitter() if len(parts) > 1 else parts[0]
+            add(nm, pl.cut(Part.makeCompound(ph)), C_CU, gf, lb)
+
+        k0, k1 = z['con_' + side]
+        bolts = [cyl_z(xc(j), yc(i), k0, k1, BOLT_D) for i in range(S) for j in range(P)]
+        add("M%d_Ferragens_%s" % (m + 1, side), Part.makeCompound(bolts), C_BOLT, gf,
+            u"M%d · Cabeças de parafuso %s (1 mm)" % (m + 1, tag))
+
+    if m < N - 1:
+        i0, i1 = z['ins']
+        add("Isolador_M%d_M%d" % (m + 1, m + 2), box(0, Le, 0, We, i0, i1), C_INS, root,
+            u"Isolador entre M%d e M%d · 0.5 mm" % (m + 1, m + 2))
+
+# ------------------------------------------------------------------ layout dos compartimentos (sketch da equipa)
+#   [ células + barramentos ] | [ BMS ] | [ conectores ]   ao longo de Y, do lado do S15 (terminal +)
+# O + fica do lado dos compartimentos, por isso o fusível fica logo à saída do terminal (ENERGY_REQ_58).
+# O troço longo (723 mm até ao S1) é o do -, numa barra de retorno no canal lateral.
+#
+# Orientação assumida no barco (ajustar se for outra):
+#   proa = Y- (lado dos conectores), popa = Y+ (lado do S1), cima = Z+
+#   -> bombordo (port) = X+ (lado do canal), estibordo = X-
+# Daqui: válvula de sobrepressão na parede da popa (REQ_155) e porta do extintor a bombordo (REQ_56).
+assert N == 1 and TAP == "c", "o layout dos compartimentos está feito para 1 módulo com tap ao centro"
+
+xP, yP, P0, P1, _ = tap_pos[(0, 'top')]    # + : S15, face de cima, patilha a sair para Y-
+xN, yN, N0, N1, _ = tap_pos[(0, 'bot')]    # - : S1, face de baixo, patilha a sair para Y+
+assert yP < We / 2 < yN
+
+XB = Le + CH_W                                 # largura exterior
+Y_FAR = yN + TAB_L / 2 + 5.0                   # face interior da parede da popa (lado S1)
+B1 = (-23.0, -20.0)                            # divisória células | BMS
+B2 = (B1[0] - BMS_L - WALL, B1[0] - BMS_L)     # divisória BMS | conectores
+YO = (B2[0] - CON_L - WALL, B2[0] - CON_L)     # parede exterior (proa) com os conectores
+YA, YB = YO[0], Y_FAR + WALL                   # extremos exteriores em Y
+ZF = WALL                                      # chão interior
+ZW = T - WALL - GASKET                         # topo das paredes (assenta a junta)
+FL = 12.0                                      # aba exterior para a junta e parafusos da tampa
+
+def cyl_y(x, y0, y1, z, d):
+    return Part.makeCylinder(d / 2, abs(y1 - y0), V(x, min(y0, y1), z), V(0, 1, 0))
+
+def cyl_x(x0, x1, y, z, d):
+    return Part.makeCylinder(d / 2, abs(x1 - x0), V(min(x0, x1), y, z), V(1, 0, 0))
+
+def wire(pts, d):
+    """Fio como polilinha de cilindros com esferas nas esquinas."""
+    sh = []
+    for a, b in zip(pts[:-1], pts[1:]):
+        va, vb = V(*a), V(*b)
+        L = (vb - va).Length
+        if L > 1e-6:
+            sh.append(Part.makeCylinder(d / 2, L, va, vb - va))
+    for c in pts[1:-1]:
+        sh.append(Part.makeSphere(d / 2, V(*c)))
+    return Part.makeCompound(sh)
+
+C_ORANGE = (1.00, 0.45, 0.00)
+C_RUBBER = (0.08, 0.08, 0.08)
+C_YELLOW = (1.00, 0.82, 0.00)
+C_PTFE = (0.97, 0.97, 0.97)
+C_CONT = (0.25, 0.25, 0.30)
+
+# ================================================================== divisão 2 (BMS e potência) e divisão 3 (conectores)
+# Componentes da Lista_Componentes_Atualizada_v2.xlsx e da arquitetura do Relatorio_Tecnico_BMS.pdf.
+# Dimensões reais quando conhecidas (EV200, Orion Jr.2); as restantes são aproximadas e estão marcadas "≈".
+#
+# Caminho de potência:
+#   + : patilha S15 → barra → fusível Classe T 200 A → corte manual (polo +) → EV200 (pré-carga em paralelo)
+#       → barramento + → propulsão / carga (LEV100 Charger Safety) / solar (fusível gPV 20 A + LEV100 Charge Enable)
+#       / DC-DC 48→12 V (fusível 15 A)
+#   - : patilha S1 → barra de retorno → sensor Hall 800 A → corte manual (polo −) → barramento − → mesmos ramos
+# Comando: e-stop → kill cord → ARMAR → relé K_R → pino Discharge Enable do Orion → bobina do EV200.
+
+Y2A, Y2B = B2[1], B1[0]          # interior da divisão 2 em Y
+Y3A, Y3B = YO[1], B2[0]          # interior da divisão 3 em Y
+YC_REAR = YO[1] + 26.0           # traseira dos conectores de painel
+
+C_ORION = (0.10, 0.35, 0.65)
+C_HALL = (0.15, 0.15, 0.18)
+C_LEV = (0.30, 0.30, 0.34)
+C_DCDC = (0.75, 0.76, 0.78)
+C_RELAY = (0.20, 0.20, 0.22)
+C_RES = (0.70, 0.72, 0.75)
+C_DIN = (0.90, 0.90, 0.88)
+C_COVER = (0.85, 0.90, 0.95)
+C_KNOB = (0.85, 0.10, 0.10)
+
+g_pwr = grp("Potencia", u"Caminho de potência (35 mm²)", root)
+g_bms = grp("Div2", u"Divisão 2 · BMS, proteções e distribuição", root)
+g_con = grp("Div3", u"Divisão 3 · conectores", root)
+g_aux = grp("Auxiliares", u"Ramos auxiliares e comando", root)
+g_sns = grp("Balanceamento", u"Cablagem de balanceamento (16 fios) e NTC", root)
+g_reg = grp("Regulamento", u"Requisitos do regulamento (Energy Class 2027)", root)
+
+D35, D16, D4, D25, DCTL = 11.0, 8.0, 4.5, 3.8, 2.2      # Ø exterior aproximado dos cabos
+
+WIRES = []      # (nome, pontos, Ø) para a verificação de interferências
+SOLIDS = {}     # nome -> lista de caixas (x0,x1,y0,y1,z0,z1) para a verificação
+
+def solid(name, shape, color, group, label, boxes, transp=0):
+    SOLIDS[name] = boxes
+    return add(name, shape, color, group, label, transp=transp)
+
+def bx(x0, x1, y0, y1, z0, z1):
+    return (x0, x1, y0, y1, z0, z1)
+
+def cable(name, label, pts, d, color, group):
+    WIRES.append((name, pts, d))
+    return add(name, wire(pts, d), color, group, label)
+
+# ---------------- isolamento entre o pack e a caixa (o designer não tem; sem ele as ferragens tocam na caixa)
+zt_top = module_z(0)['con_top'][1]
+add("Liner_fundo", box(WALL, XB - WALL, B1[1], Y_FAR, ZF, ZF + LINER), C_INS, root,
+    u"Isolamento de fundo 1 mm (FR4/PC) · pack ↔ caixa")
+add("Liner_topo", box(WALL, XB - WALL, B1[1], Y_FAR, zt_top, zt_top + LINER).cut(
+        cyl_z(TW_X, TW_Y, zt_top - 1, zt_top + LINER + 1, TW_OD + 2)), C_INS, root,
+    u"Isolamento de topo 1 mm (FR4/PC) · pack ↔ tampa")
+
+# ---------------- Orion BMS Jr. 2 (181,4 × 101,9 × 38,1 mm), de pé contra a divisória das células
+OB = bx(12.0, 12.0 + 181.4, Y2B - 2 - 38.1, Y2B - 2, ZF, ZF + 101.9)
+solid("BMS_Orion_Jr2", box(*OB), C_ORION, g_bms,
+      u"Orion BMS Jr. 2 (kit 16S, 15 grupos ativos) · 181×102×38 mm · CAN 2.0B, Discharge/Charge Enable, Charger Safety",
+      [OB])
+
+# ---------------- + : patilha S15 → barra → fusível Classe T
+xs0, xs1 = xP - BAR_W / 2, xP + BAR_W / 2
+zb1 = P0
+zb0 = zb1 - BAR_T
+FB = bx(210.0, 325.0, -80.0, -25.0, 70.0, 120.0)          # suporte Classe T ≈ 115×55×50
+F_IN, F_OUT, F_Y = 222.0, 313.0, (FB[2] + FB[3]) / 2
+solid("Fusivel_ClasseT", box(*FB), C_FUSE, g_bms,
+      u"Fusível Classe T 200 A / 80 V DC (≥20 kA) + suporte com tampa isolante (≈115×55×50) · a <200 mm do borne + (REQ_58/59)",
+      [FB])
+posts = [bx(FB[0], FB[0] + 5, -55, -50, ZF, FB[4]), bx(FB[1] - 5, FB[1], -55, -50, ZF, FB[4])]
+solid("Suporte_fusivel", Part.makeCompound([box(*b) for b in posts]), C_WALL, g_bms, u"Suporte do fusível", posts)
+add("Fusivel_pernos", Part.makeCompound([cyl_z(F_IN, F_Y, FB[5], zb0, 8.0), cyl_z(F_OUT, F_Y, FB[5], zb0, 8.0)]),
+    C_BOLT, g_bms, u"Fusível · pernos")
+bp1 = [bx(xs0, xs1, F_Y - 10, yP + 6, zb0, zb1), bx(xs0, F_IN + 10, F_Y - 10, F_Y + 10, zb0, zb1)]
+add("Barra_pos_1", box(*bp1[0]).fuse(box(*bp1[1])).removeSplitter(), C_CU, g_pwr,
+    u"Barra + 20×2,5: patilha S15 → fusível Classe T")
+
+# ---------------- corte manual bipolar ≥250 A / ≥60 V DC, punho por cima da tampa (sem ferramentas)
+CM = bx(200.0, 300.0, -170.0, -115.0, 60.0, 120.0)
+CM_C = ((CM[0] + CM[1]) / 2, (CM[2] + CM[3]) / 2)
+solid("Corte_manual", box(*CM), C_RELAY, g_bms,
+      u"Corte manual bipolar ≥250 A / ≥60 V DC (≈100×55×60) · ISO 10133 6.1/6.3 · polo + e polo −", [CM])
+CMS = {k: (x, CM[3] + 10, z) for k, x, z in (("p_in", 215, 105), ("p_out", 245, 105), ("n_in", 285, 75), ("n_out", 255, 75))}
+add("Corte_manual_pernos", Part.makeCompound([cyl_y(x, CM[3], CM[3] + 10, z, 8.0) for (x, _, z) in CMS.values()]),
+    C_BOLT, g_bms, u"Corte manual · pernos M8")
+add("Corte_manual_veio", cyl_z(CM_C[0], CM_C[1], CM[5], T, 20.0), C_BOLT, g_bms, u"Corte manual · veio")
+add("Corte_manual_punho", cyl_z(CM_C[0], CM_C[1], T, T + 20, 50.0).fuse(box(CM_C[0] - 40, CM_C[0] + 40, CM_C[1] - 8, CM_C[1] + 8, T + 8, T + 26)),
+    C_KNOB, g_reg, u"Corte manual · punho vermelho por fora da tampa (acesso sem ferramentas)")
+
+# ---------------- contactor principal TE Kilovac EV200AAANA (500 A contínuos, bornes M8)
+EVB = bx(310.0, 390.5, -245.0, -245.0 + 65.6, ZF, ZF + 3)
+EVC = ((EVB[0] + EVB[1]) / 2, (EVB[2] + EVB[3]) / 2)
+EV_TOP = 91.0
+EV_A, EV_B = (EVC[0] - 21.0, EVC[1]), (EVC[0] + 21.0, EVC[1])
+solid("EV200", box(*EVB).fuse(cyl_z(EVC[0], EVC[1], EVB[5], EV_TOP, 58.2)), C_CONT, g_bms,
+      u"Contactor principal TE Kilovac EV200AAANA · 500 A contínuos, 12–900 V DC, bobina 12 V com economizador (1,7 W)",
+      [EVB, bx(EVC[0] - 29.1, EVC[0] + 29.1, EVC[1] - 29.1, EVC[1] + 29.1, EVB[5], EV_TOP)])
+add("EV200_pernos", Part.makeCompound([cyl_z(x, y, EV_TOP, EV_TOP + 10, 8.0) for (x, y) in (EV_A, EV_B)]), C_BOLT, g_bms,
+    u"EV200 · bornes M8 (A = lado do corte, B = barramento)")
+
+# ---------------- pré-carga em paralelo com o EV200
+PR = bx(255.0, 285.0, -240.0, -210.0, ZF, 43.0)
+PRR = bx(225.0, 250.0, -240.0, -212.0, ZF, 19.0)
+solid("Precarga_rele", box(*PR), C_RELAY, g_bms, u"Pré-carga · relé (≈30×30×40)", [PR])
+solid("Precarga_resistencia", box(*PRR), C_RES, g_bms, u"Pré-carga · resistência de potência (≈50 W, encapsulada em alumínio)", [PRR])
+
+# ---------------- − : barra de retorno → sensor Hall 800 A → corte manual
+xr0, xr1 = Le + 2.5, Le + 2.5 + BAR_T
+zr0 = N1
+zr1 = zr0 + BAR_W
+yc_edge = yc(0) + D / 2
+add("Cinta_neg", box(xN - BAR_W / 2, xr1, yc_edge + 1.0, yN + TAB_L / 2 + 2, N1, N1 + BAR_T), C_CU, g_pwr,
+    u"Cinta − 20×2,5: patilha S1 → canal lateral")
+YR = (-110.0, -90.0)
+ZH = 45.0
+add("Barra_retorno_neg", box(xr0, xr1, YR[0], yN + TAB_L / 2 + 2, zr0, zr1)
+    .fuse(box(xr0, xr1, YR[0], YR[1], zr0, ZH + BAR_T))
+    .fuse(box(300.0, xr1, YR[0], YR[1], ZH, ZH + BAR_T)).removeSplitter(), C_CU, g_pwr,
+    u"Barra de retorno − 20×2,5 (canal lateral, com manga isolante) → sensor Hall")
+HB = bx(340.0, 365.0, (YR[0] + YR[1]) / 2 - 45, (YR[0] + YR[1]) / 2 + 45, ZH + BAR_T / 2 - 36.75, ZH + BAR_T / 2 + 36.75)
+solid("Sensor_Hall", box(*HB).cut(cyl_x(HB[0] - 1, HB[1] + 1, (YR[0] + YR[1]) / 2, ZH + BAR_T / 2, 32.5)), C_HALL, g_bms,
+      u"Sensor de corrente Hall 800 A dual-range (Orion) no negativo principal (≈90×74×25, furo Ø32)", [HB])
+
+# ---------------- barramento de distribuição 48 V (+ e −), 6 pernos cada, tampa isolante
+BXS = [40.0, 65.0, 90.0, 115.0, 140.0, 165.0]
+BP = bx(30.0, 180.0, -245.0, -225.0, 55.0, 60.0)
+BN = bx(30.0, 180.0, -215.0, -195.0, 55.0, 60.0)
+for nm, bb, col, lb in (("Barramento_pos", BP, C_RED, u"+"), ("Barramento_neg", BN, C_BLACK, u"−")):
+    yb = (bb[2] + bb[3]) / 2
+    sh = box(*bb)
+    for xx in (bb[0] + 8, bb[1] - 8):
+        sh = sh.fuse(cyl_z(xx, yb, ZF, bb[4], 16.0))
+    solid(nm, sh.removeSplitter(), C_CU, g_bms,
+          u"Barramento de distribuição 48 V %s (≥250 A, ≥60 V DC) sobre isoladores" % lb,
+          [bb, bx(bb[0], bb[0] + 16, bb[2] + 2, bb[3] - 2, ZF, bb[4]), bx(bb[1] - 16, bb[1], bb[2] + 2, bb[3] - 2, ZF, bb[4])])
+    add(nm + "_pernos", Part.makeCompound([cyl_z(xx, yb, bb[5], bb[5] + 10, 8.0) for xx in BXS]), col, g_bms,
+        u"Barramento %s · 6 pernos M8 inox (REQ_60/63)" % lb)
+    add(nm + "_tampa", box(bb[0] - 3, bb[1] + 3, bb[2] - 3, bb[3] + 3, bb[4] - 3, bb[5] + 15).cut(
+        box(bb[0] - 1, bb[1] + 1, bb[2] - 1, bb[3] + 1, bb[4] - 4, bb[5] + 13)), C_COVER, g_bms,
+        u"Barramento %s · tampa isolante (IP2X, sonda 6×100 mm)" % lb, transp=75)
+yBP, yBN, zST = (BP[2] + BP[3]) / 2, (BN[2] + BN[3]) / 2, BP[5] + 10
+
+# ---------------- ramos: LEV100 (carga / solar), fusíveis, DC-DC, relé K_R
+L1 = bx(20.0, 80.0, -180.0, -135.0, ZF, 68.0)
+L2 = bx(90.0, 150.0, -180.0, -135.0, ZF, 68.0)
+for nm, bb, lb in (("LEV100_carga", L1, u"Contactor do ramo de carga em terra · TE LEV100 (100 A, bobina 12 V, bornes M5) · comandado por Charger Safety"),
+                   ("LEV100_solar", L2, u"Contactor do ramo solar · TE LEV100 (100 A) · comandado por Charge Enable, sob o e-stop (REQ_79)")):
+    solid(nm, box(*bb), C_LEV, g_bms, lb + u" (≈60×45×65)", [bb])
+    add(nm + "_bornes", Part.makeCompound([cyl_z(bb[0] + 15, (bb[2] + bb[3]) / 2, bb[5], bb[5] + 7, 6.0),
+                                           cyl_z(bb[1] - 15, (bb[2] + bb[3]) / 2, bb[5], bb[5] + 7, 6.0)]), C_BOLT, g_bms, nm + u" · bornes M5")
+yL = (L1[2] + L1[3]) / 2
+DC = bx(20.0, 120.0, -130.0, -70.0, ZF, 43.0)
+solid("DCDC_48_12", box(*DC), C_DCDC, g_bms, u"Conversor DC-DC 48 V → 12 V, 20 A / 240 W (≈100×60×40)", [DC])
+FD = bx(125.0, 155.0, -100.0, -80.0, ZF, 18.0)
+solid("Fusivel_DCDC", box(*FD), C_FUSE, g_bms, u"Fusível lâmina mini 15 A / 58 V + porta-fusível (ramo DC-DC, <200 mm do barramento)", [FD])
+FS = bx(160.0, 178.0, -150.0, -70.0, ZF, 63.0)
+solid("Fusivel_solar", box(*FS), C_DIN, g_bms, u"Fusível ETI CH10x38 gPV 20 A / 1000 V + porta-fusível DIN (ramo solar, <200 mm do barramento)", [FS])
+KR = bx(230.0, 260.0, -100.0, -70.0, ZF, 45.0)
+solid("Rele_KR", box(*KR), C_RELAY, g_bms,
+      u"Relé auxiliar K_R 12 V, 3 contactos, com díodos flyback · malha de emergência com auto-retenção (REQ_80)", [KR])
+
+# ---------------- divisão 3: conectores na parede da proa
+PC = (250.0, 75.0)          # conector de propulsão 2 polos
+PCF = bx(200.0, 300.0, YO[0] - 3, YO[0], 45.0, 105.0)
+PCB = bx(210.0, 290.0, YO[0], YC_REAR, 55.0, 95.0)
+solid("Conector_propulsao", box(*PCF).fuse(box(*PCB)).fuse(cyl_y(230, YC_REAR, YC_REAR + 4, PC[1], 10)).fuse(
+      cyl_y(270, YC_REAR, YC_REAR + 4, PC[1], 10)), C_SIG, g_con,
+      u"Conector estanque de propulsão ≥200 A IP67, 2 polos (+ a x=230, − a x=270), macho + fêmea", [PCB])
+add("Conector_propulsao_ficha", box(208, 292, YO[0] - 60, YO[0] - 3, 53, 97), C_SIG, g_con, u"Propulsão · ficha")
+for xx, lb in ((230.0, u"+"), (270.0, u"−")):
+    add("Cabo_propulsao_%s" % ("pos" if lb == u"+" else "neg"), cyl_y(xx, YO[0] - 310, YO[0] - 60, PC[1], D35), C_ORANGE, g_con,
+        u"Cabo 35 mm² Tipo B %s ao controlador (2 m; laranja fora da caixa, REQ_61)" % lb)
+CH = (120.0, 100.0)
+solid("Conector_carga", cyl_y(CH[0], YO[0] - 3, YO[0], CH[1], 40.0).fuse(cyl_y(CH[0], YO[0], YC_REAR, CH[1], 26.0)),
+      C_ORANGE, g_con, u"Conector de carga exterior IP67 bidirecional, com tampa (REQ_189)",
+      [bx(CH[0] - 13, CH[0] + 13, YO[0], YC_REAR, CH[1] - 13, CH[1] + 13)])
+SG = (60.0, 95.0)
+solid("Conector_sinal", box(SG[0] - 20, SG[0] + 20, YO[0] - 30, YC_REAR, SG[1] - 11, SG[1] + 11), C_SIG, g_con,
+      u"Conector de sinal IP67 (CAN ao ecrã do piloto, e-stop, kill cord, ARMAR, alimentação 12 V)",
+      [bx(SG[0] - 20, SG[0] + 20, YO[0], YC_REAR, SG[1] - 11, SG[1] + 11)])
+LT = (60.0, 40.0)
+solid("Conector_LTW", box(LT[0] - 12.8, LT[0] + 12.8, YO[0] - 3, YO[0], LT[1] - 12.8, LT[1] + 12.8).fuse(
+      cyl_y(LT[0], YO[0], YO[0] + 28.5, LT[1], 20.0)), C_SIG, g_con,
+      u"Amphenol LTW AD-02BFFA-LL7001 (REQ_184): pino 1 +, pino 2 massa; 10–28 V, máx. 35 W",
+      [bx(LT[0] - 10, LT[0] + 10, YO[0], YO[0] + 28.5, LT[1] - 10, LT[1] + 10)])
+GS = (340.0, 60.0)
+add("Bucim_solar", cyl_y(GS[0], YO[0] - 12, YO[0], GS[1], 24.0).fuse(cyl_y(GS[0], YO[0], YO[1] + 20, GS[1], 16.0)),
+    C_RUBBER, g_con, u"Bucim M16 IP68 do ramo solar (cabo 4 mm², laranja fora da caixa)")
+
+# ---------------- cablagem de potência 35 mm² (Tipo B, ≥665 fios, 125 °C) com terminais de anel cravados
+def P3(x, y, z):
+    return (float(x), float(y), float(z))
+
+cable("Cabo_pos_fusivel_corte", u"+ 35 mm²: fusível → corte manual",
+      [P3(F_OUT, F_Y, 126), P3(332, F_Y, 126), P3(332, -92, 126), P3(332, -92, 105), P3(215, -92, 105), CMS["p_in"]], D35, C_RED, g_pwr)
+cable("Cabo_pos_corte_EV200", u"+ 35 mm²: corte manual → EV200 (A)",
+      [CMS["p_out"], P3(245, CMS["p_out"][1], 118), P3(307, CMS["p_out"][1], 118), P3(307, EV_A[1], 118),
+       P3(EV_A[0], EV_A[1], 118), P3(EV_A[0], EV_A[1], EV_TOP + 10)], D35, C_RED, g_pwr)
+cable("Cabo_pos_EV200_barramento", u"+ 35 mm²: EV200 (B) → barramento +",
+      [P3(EV_B[0], EV_B[1], EV_TOP + 10), P3(EV_B[0], EV_B[1], 115), P3(EV_B[0], yBP, 115), P3(165, yBP, 115), P3(165, yBP, zST)],
+      D35, C_RED, g_pwr)
+cable("Cabo_neg_Hall_corte", u"− 35 mm²: barra (após o Hall) → corte manual",
+      [P3(305, -100, ZH + BAR_T / 2), P3(285, -100, ZH + BAR_T / 2), P3(285, -100, 75), CMS["n_in"]], D35, C_BLACK, g_pwr)
+cable("Cabo_neg_corte_barramento", u"− 35 mm²: corte manual → barramento −",
+      [CMS["n_out"], P3(255, -108, 75), P3(255, -108, 50), P3(255, -186, 50), P3(165, -186, 50), P3(165, -186, 66), P3(165, yBN + 5, 66)],
+      D35, C_BLACK, g_pwr)
+cable("Cabo_prop_pos", u"+ 35 mm²: barramento + → conector de propulsão",
+      [P3(140, yBP, zST), P3(140, yBP, 85), P3(140, -270, 85), P3(230, -270, 85), P3(230, YC_REAR + 4, PC[1])], D35, C_RED, g_pwr)
+cable("Cabo_prop_neg", u"− 35 mm²: barramento − → conector de propulsão",
+      [P3(140, yBN, zST), P3(140, yBN, 100), P3(140, -275, 100), P3(270, -275, 100), P3(270, YC_REAR + 4, PC[1])], D35, C_BLACK, g_pwr)
+# pré-carga (fio fino em paralelo com o EV200)
+cable("Precarga_fio_A", u"Pré-carga: EV200 (A) → relé",
+      [P3(EV_A[0], EV_A[1], EV_TOP + 6), P3(EV_A[0], -176, EV_TOP + 6), P3(270, -176, EV_TOP + 6), P3(270, -205, EV_TOP + 6), P3(270, -225, PR[5])],
+      3.0, C_RED, g_aux)
+cable("Precarga_fio_B", u"Pré-carga: resistência → EV200 (B)",
+      [P3(237, PRR[2], 10), P3(237, -249, 10), P3(388, -249, 10), P3(388, -249, EV_TOP + 6), P3(EV_B[0], EV_B[1], EV_TOP + 6)],
+      3.0, C_RED, g_aux)
+
+# ---------------- ramos auxiliares
+LV1_IN, LV1_OUT = P3(L1[0] + 15, yL, L1[5] + 7), P3(L1[1] - 15, yL, L1[5] + 7)
+LV2_IN, LV2_OUT = P3(L2[0] + 15, yL, L2[5] + 7), P3(L2[1] - 15, yL, L2[5] + 7)
+cable("Carga_pos_1", u"Carga + (≈16 mm²): barramento + → LEV100 carga",
+      [P3(115, yBP, zST), P3(115, yBP, 90), P3(115, -190, 90), P3(LV1_IN[0], -190, 90), P3(LV1_IN[0], yL, 90), LV1_IN], D16, C_RED, g_aux)
+cable("Carga_pos_2", u"Carga + (≈16 mm²): LEV100 carga → conector de carga",
+      [LV1_OUT, P3(LV1_OUT[0], yL, 110), P3(LV1_OUT[0], -280, 110), P3(CH[0] - 8, -280, 110), P3(CH[0] - 8, YC_REAR, CH[1])], D16, C_RED, g_aux)
+cable("Carga_neg", u"Carga − (≈16 mm²): barramento − → conector de carga",
+      [P3(40, yBN, zST), P3(40, yBN, 122), P3(40, -282, 122), P3(CH[0] + 8, -282, 122), P3(CH[0] + 8, YC_REAR, CH[1])], D16, C_BLACK, g_aux)
+cable("Solar_pos_1", u"Solar + 4 mm²: barramento + → fusível gPV 20 A",
+      [P3(90, yBP, zST), P3(90, yBP, 125), P3(169, yBP, 125), P3(169, -140, 125), P3(169, -140, FS[5] + 5)], D4, C_RED, g_aux)
+cable("Solar_pos_2", u"Solar + 4 mm²: fusível → LEV100 solar",
+      [P3(169, -80, FS[5] + 5), P3(169, -80, 80), P3(LV2_IN[0], -80, 80), P3(LV2_IN[0], yL, 80), LV2_IN], D4, C_RED, g_aux)
+cable("Solar_pos_3", u"Solar + 4 mm²: LEV100 solar → bucim",
+      [LV2_OUT, P3(LV2_OUT[0], yL, 112), P3(LV2_OUT[0], -198, 112), P3(195, -198, 112), P3(195, -198, 30), P3(195, -290, 30),
+       P3(GS[0] - 4, -290, 30), P3(GS[0] - 4, YO[1] + 20, GS[1])], D4, C_RED, g_aux)
+cable("Solar_neg", u"Solar − 4 mm²: barramento − → bucim",
+      [P3(65, yBN, zST), P3(65, yBN, 80), P3(65, -262, 80), P3(65, -262, 24), P3(GS[0] + 4, -262, 24), P3(GS[0] + 4, YO[1] + 20, GS[1])],
+      D4, C_BLACK, g_aux)
+cable("DCDC_pos", u"DC-DC + 2,5 mm²: barramento + → fusível 15 A",
+      [P3(40, yBP, zST), P3(40, yBP, 98), P3(22, yBP, 98), P3(22, -90, 98), P3(140, -90, 98), P3(140, -90, FD[5])], D25, C_RED, g_aux)
+cable("DCDC_pos_2", u"DC-DC + 2,5 mm²: fusível → conversor", [P3(FD[0], -90, 10), P3(DC[1], -90, 10)], D25, C_RED, g_aux)
+cable("DCDC_neg", u"DC-DC − 2,5 mm²: barramento − → conversor",
+      [P3(90, yBN, zST), P3(90, yBN, 80), P3(90, -132, 80), P3(90, -132, 25), P3(90, DC[2], 25)], D25, C_BLACK, g_aux)
+cable("Aux12_BMS", u"12 V (0,5 mm²): DC-DC → alimentação do Orion",
+      [P3(DC[0], -100, 25), P3(14, -100, 25), P3(14, -55, 25), P3(OB[0], -55, 25)], DCTL, C_ORANGE, g_aux)
+cable("Aux12_LTW", u"12 V (0,5 mm²): DC-DC → conector LTW da organização (REQ_184)",
+      [P3(DC[0], -110, 30), P3(9, -110, 30), P3(9, -275, 30), P3(LT[0], -275, 30), P3(LT[0], YO[0] + 28.5, LT[1])], DCTL, C_ORANGE, g_aux)
+cable("Cmd_KR_sinal", u"Comando (0,5 mm²): malha e-stop / kill cord / ARMAR ↔ relé K_R",
+      [P3(245, KR[2], 20), P3(245, -190, 20), P3(16, -190, 20), P3(16, -290, 20), P3(SG[0] - 8, YC_REAR, SG[1])], DCTL, C_SIG, g_aux)
+cable("Cmd_KR_Orion", u"Comando: relé K_R → pino Discharge Enable do Orion (open-drain, máx. 60 V / 175 mA)",
+      [P3(KR[0], -85, 30), P3(OB[1], -55, 30)], DCTL, C_SIG, g_aux)
+cable("Cmd_KR_EV200", u"Comando: relé K_R → bobina do EV200",
+      [P3(KR[1], -85, 30), P3(320, -176, 30), P3(320, EVB[3], 20)], DCTL, C_SIG, g_aux)
+cable("CAN_Orion_sinal", u"CAN 2.0B: Orion → conector de sinal (ecrã do piloto, aviso aos 90 %)",
+      [P3(52, OB[2], 80), P3(52, -190, 80), P3(SG[0] + 8, YC_REAR, SG[1])], DCTL, C_SIG, g_aux)
+cable("Hall_Orion", u"Sinal do sensor Hall → Orion",
+      [P3(352, HB[3], 40), P3(352, -48, 40), P3(OB[1], -48, 40)], 3.0, C_SIG, g_aux)
+
+# ---------------- cablagem de balanceamento: um fio por nó série (16) até ao Orion
+X_STUB, X_HARN = Le - 2.0, Le + CH_W - WALL - 4.0
+Y_HARN_END = (OB[2] + OB[3]) / 2
+Z_HARN0 = 34.0            # v3: +4 mm (ferragens de 5 mm levantam a barra de retorno)
+nodes = []
+for side in ('top', 'bot'):
+    b0, b1 = module_z(0)['cu_' + side]
+    for (a, b, pol) in face_plates(FACE_TYPE[side]):
+        k = (0 if pol == '-' else S) if a == b else b
+        nodes.append((k, yc(b), (b0 + b1) / 2))
+nodes.sort()
+assert [n[0] for n in nodes] == list(range(S + 1))
+for k, y, zp in nodes:
+    zr = Z_HARN0 + k * 2.2
+    pts = [(X_STRIP_END, y, zp), (X_STUB, y, zp), (X_STUB, y, zr), (X_HARN, y, zr),
+           (X_HARN, Y_HARN_END, zr), (OB[1], Y_HARN_END, zr)]
+    col = C_BLACK if k == 0 else C_RED if k == S else C_WIRE
+    add("Sense_%02d" % k, wire(pts, SENSE_D), col, g_sns, u"Balanceamento nó %d (%s)" % (
+        k, u"S1 −" if k == 0 else u"S%d +" % S if k == S else u"S%d/S%d" % (k, k + 1)))
+    WIRES.append(("Sense_%02d" % k, pts[3:], SENSE_D))
+Z_HARN1 = Z_HARN0 + S * 2.2
+assert Z_HARN0 - SENSE_D > zr1, "cablagem a cruzar a barra de retorno"
+assert Z_HARN1 + SENSE_D < FB[4], "cablagem a bater no fusível"
+
+# 3 termístores do Orion nos interstícios do pack (o REQ_67/68 pede mais: 'termístores adicionais — a definir')
+zc0, zc1 = module_z(0)['cell']
+ntc = []
+for (i, j) in ((2, 1), (7, 5), (11, 2)):
+    ntc.append(cyl_z((xc(j) + xc(j + 1)) / 2, (yc(i) + yc(i + 1)) / 2, zc1 - 18, zc1 - 4, 5.0))
+add("NTC_Orion", Part.makeCompound(ntc), C_SIG, g_sns,
+    u"3 termístores NTC do Orion entre células (fios seguem com a cablagem de balanceamento)")
+
+# ---------------- suportes de células (cell holders): uma placa em cada ponta, com um alvéolo por célula
+CH_T = 12.0                     # altura de encaixe em cada ponta
+CH_CLR = 0.5                    # folga diametral no alvéolo
+C_HOLDER = (0.22, 0.22, 0.24)
+hx0, hx1 = MG - 1.5, X_STRIP_END + 1.5          # não invade o canal lateral nem os fios de balanceamento
+hy0, hy1 = MG - 3.5, We - MG + 0.8              # fica antes da barra + (y ≤ 0) e da cinta − (y ≥ yc_edge + 1)
+holder_holes = [(xc(j), yc(i), D + CH_CLR) for i in range(S) for j in range(P)]
+extra = [(TW_X, TW_Y, TW_OD + 2)] + [((xc(j) + xc(j + 1)) / 2, (yc(i) + yc(i + 1)) / 2, 6.0) for (i, j) in ((2, 1), (7, 5), (11, 2))]
+for tag, z0, z1 in ((u"baixo", zc0, zc0 + CH_T), (u"cima", zc1 - CH_T, zc1)):
+    plate = box(hx0, hx1, hy0, hy1, z0, z1)
+    cuts = [cyl_z(x, y, z0 - 1, z1 + 1, d) for (x, y, d) in holder_holes]
+    if tag == u"cima":
+        cuts += [cyl_z(x, y, z0 - 1, z1 + 1, d) for (x, y, d) in extra]
+    add("Cell_holder_" + ("baixo" if tag == u"baixo" else "cima"), plate.cut(Part.makeCompound(cuts)), C_HOLDER, root,
+        u"Suporte de células (%s) em PC/ABS UL94 V-0 · %d alvéolos Ø%.1f × %g mm · passo 47,6 mm" % (tag, S * P, D + CH_CLR, CH_T))
+
+# ---------------- poço térmico para o sensor da organização (REQ_182)
+zc0, zc1 = module_z(0)['cell']
+tw_bot = (zc0 + zc1) / 2
+tube = cyl_z(TW_X, TW_Y, tw_bot, T + 12, TW_OD).cut(cyl_z(TW_X, TW_Y, tw_bot + 1.5, T + 13, TW_ID))
+add("Poco_termico", tube, C_PTFE, g_reg,
+    u"Poço térmico Ø%g/Ø%g mm até ao núcleo das células (REQ_182: ≥3.2 mm), fechado no fundo → estanque" % (TW_OD, TW_ID))
+add("Bucim_poco", cyl_z(TW_X, TW_Y, T, T + 10, 15.0).cut(cyl_z(TW_X, TW_Y, T - 1, T + 11, TW_OD)), C_RUBBER, g_reg,
+    u"Bucim M12 IP68 do poço térmico")
+
+# ---------------- caixa: chão, paredes, divisórias com bucins/passagens, aba, junta, tampas
+gk = grp("Caixa", u"Caixa IP56 (REQ_62)", root)
+add("Chao", box(0, XB, YA, YB, 0, WALL), C_WALL, gk, u"Fundo 3 mm", transp=50)
+
+# porta do extintor a bombordo (X+) e válvula de sobrepressão na popa (Y+)
+FP_Y, FP_Z, FP_D = 450.0, 95.0, 38.0
+assert FP_Z - FP_D / 2 > Z_HARN1 + 2 and FP_Z + 28 < ZW - 5, "porta do extintor a bater na cablagem ou na aba"
+VV_X, VV_Z = 200.0, 70.0
+w_star = box(0, WALL, YA, YB, WALL, ZW)
+w_port = box(XB - WALL, XB, YA, YB, WALL, ZW).cut(cyl_x(XB - WALL - 1, XB + 1, FP_Y, FP_Z, FP_D))
+w_aft = box(WALL, XB - WALL, Y_FAR, YB, WALL, ZW).cut(cyl_y(VV_X, Y_FAR - 1, YB + 1, VV_Z, 20.0))
+add("Parede_estibordo", w_star, C_WALL, gk, u"Parede estibordo (X-)", transp=80)
+add("Parede_bombordo", w_port, C_WALL, gk, u"Parede bombordo (X+) com porta do extintor", transp=80)
+add("Parede_popa", w_aft, C_WALL, gk, u"Parede popa (Y+) com válvula de sobrepressão", transp=80)
+
+add("Porta_extintor", cyl_x(XB, XB + 3, FP_Y, FP_Z, 56.0).cut(cyl_x(XB - 1, XB + 4, FP_Y, FP_Z, FP_D)).fuse(
+        cyl_x(XB + 3, XB + 9, FP_Y, FP_Z, 44.0)), C_RED, g_reg,
+    u"Porta para extintor a bombordo, acesso exterior (REQ_56) · tampa de borracha estanque")
+add("Valvula_sobrepressao", cyl_y(VV_X, YB, YB + 12, VV_Z, 32.0).fuse(cyl_y(VV_X, Y_FAR - 6, YB, VV_Z, 20.0)).fuse(
+        cyl_y(VV_X, Y_FAR - 6, Y_FAR, VV_Z, 30.0)), C_YELLOW, g_reg,
+    u"Válvula de sobrepressão certificada, virada para a popa (REQ_155) · membrana respirável IP67")
+
+def slot(x0, x1, z0, z1, c=2.0):
+    return (x0 - c, x1 + c, max(z0 - c, WALL), min(z1 + c, ZW))
+
+def wire_slots(yy):
+    """Passagens numa divisória (yy = (y0, y1)) para todos os cabos que a atravessam."""
+    ym = (yy[0] + yy[1]) / 2
+    out = []
+    for (nm, pts, d) in WIRES:
+        for a, b in zip(pts[:-1], pts[1:]):
+            if (a[1] - ym) * (b[1] - ym) < 0:
+                t = (ym - a[1]) / (b[1] - a[1])
+                x = a[0] + t * (b[0] - a[0])
+                z = a[2] + t * (b[2] - a[2])
+                out.append(slot(x - d / 2, x + d / 2, z - d / 2, z + d / 2))
+    return out
+
+def bulkhead(name, label, yy, slots):
+    w = box(WALL, XB - WALL, yy[0], yy[1], WALL, ZW)
+    grom = []
+    for (x0, x1, z0, z1) in slots:
+        w = w.cut(box(x0, x1, yy[0] - 1, yy[1] + 1, z0, z1))
+        g = box(x0 - 2, x1 + 2, yy[0] - 1, yy[1] + 1, max(z0 - 2, WALL), min(z1 + 2, ZW)).cut(
+            box(x0 + 1, x1 - 1, yy[0] - 2, yy[1] + 2, z0 + 1, z1 - 1))
+        grom.append(g)
+    add(name, w, C_WALL, gk, label, transp=40)
+    if grom:
+        add(name + "_passa_cabos", Part.makeCompound(grom), C_RUBBER, gk, label.split(" (")[0] + u" · passa-cabos de borracha")
+
+bulkhead("Divisoria_celulas_BMS", u"Divisória células | divisão 2 (barra +, barra −, balanceamento)", B1,
+         [slot(xs0, xs1, zb0, zb1), slot(xr0, xr1, zr0, zr1), slot(X_HARN - 2, X_HARN + 2, Z_HARN0 - 2, Z_HARN1 + 2)])
+bulkhead("Divisoria_div2_div3", u"Divisória divisão 2 | divisão 3 (cabos de potência, carga, solar, sinal)", B2,
+         wire_slots(B2))
+ow = box(WALL, XB - WALL, YO[0], YO[1], WALL, ZW)
+ow = ow.cut(box(PCB[0], PCB[1], YO[0] - 1, YO[1] + 1, PCB[4], PCB[5]))
+for (x, z, d) in ((CH[0], CH[1], 26.0), (LT[0], LT[1], 20.0), (GS[0], GS[1], 16.0)):
+    ow = ow.cut(cyl_y(x, YO[0] - 1, YO[1] + 1, z, d))
+ow = ow.cut(box(SG[0] - 20, SG[0] + 20, YO[0] - 1, YO[1] + 1, SG[1] - 11, SG[1] + 11))
+add("Parede_conectores", ow, C_WALL, gk, u"Parede da proa (divisão 3) com os conectores (vedantes de painel)", transp=20)
+
+# aba exterior, junta EPDM e tampas aparafusadas (uma por compartimento; a do BMS abre para manutenção)
+flange = box(-FL, XB + FL, YA - FL, YB + FL, ZW - 5, ZW).cut(box(0, XB, YA, YB, ZW - 6, ZW + 1))
+add("Aba_tampa", flange, C_WALL, gk, u"Aba para junta e parafusos da tampa", transp=40)
+lid_y = [YA - FL, (B2[0] + B2[1]) / 2, (B1[0] + B1[1]) / 2, YB + FL]
+lid_names = [("Tampa_conectores", u"Tampa conectores", C_WALL),
+             ("Tampa_BMS", u"Tampa divisão 2 (removível; punho do corte manual por cima)", C_LID_BMS),
+             ("Tampa_celulas", u"Tampa células", C_WALL)]
+gaskets, screws = [], []
+for (nm, lb, col), ya, yb in zip(lid_names, lid_y[:-1], lid_y[1:]):
+    lid = box(-FL, XB + FL, ya, yb, T - WALL, T)
+    if nm == "Tampa_celulas":
+        lid = lid.cut(cyl_z(TW_X, TW_Y, T - WALL - 1, T + 1, TW_OD))
+    if nm == "Tampa_BMS":
+        lid = lid.cut(cyl_z(CM_C[0], CM_C[1], T - WALL - 1, T + 1, 22.0))
+    add(nm, lid, col, gk, lb + u" 3 mm", transp=60)
+    yi0 = ya + (FL + WALL if ya == lid_y[0] else WALL / 2 + 1.5)
+    yi1 = yb - (FL + WALL if yb == lid_y[-1] else WALL / 2 + 1.5)
+    gaskets.append(box(-FL + 2, XB + FL - 2, ya + (2 if ya == lid_y[0] else 0), yb - (2 if yb == lid_y[-1] else 0), ZW, T - WALL)
+                   .cut(box(WALL, XB - WALL, yi0, yi1, ZW - 1, T)))
+    n = max(2, int((yb - ya) // 100))
+    for q in range(n + 1):
+        yy = ya + 8 + q * (yb - ya - 16) / n
+        for xx in (-FL / 2, XB + FL / 2):
+            screws.append(cyl_z(xx, yy, T, T + 3, 9.0))
+    for q in range(1, 4):
+        xx = -FL + q * (XB + 2 * FL) / 4
+        for yy in ((ya + FL / 2) if ya == lid_y[0] else None, (yb - FL / 2) if yb == lid_y[-1] else None):
+            if yy is not None:
+                screws.append(cyl_z(xx, yy, T, T + 3, 9.0))
+add("Junta_EPDM", Part.makeCompound(gaskets), C_RUBBER, gk, u"Junta EPDM das tampas (IP56)")
+add("Parafusos_tampa", Part.makeCompound(screws), C_BOLT, gk, u"Parafusos M5 inox das tampas")
+
+# fixação ao barco (REQ_24)
+feet = []
+for yy in (YA + 40, (YA + YB) / 2 - 150, (YA + YB) / 2 + 150, YB - 40):
+    for (x0, x1) in ((-30.0, 0.0), (XB, XB + 30.0)):
+        xh = (x0 + x1) / 2 + (-5 if x0 < 0 else 5)
+        feet.append(box(x0, x1, yy - 20, yy + 20, 0, 6).cut(cyl_z(xh, yy, -1, 7, 9.0)))
+add("Patas_fixacao", Part.makeCompound(feet), C_WALL, gk, u"Patas de fixação M8 ao casco (REQ_24)")
+
+# ---------------- marcações obrigatórias (REQ_171/172/173): W026 ≥ 10 cm, capacidade e composição, letras ≥ 2 cm
+def w026(cx, cy, z, side=120.0):
+    h = side * 3 ** 0.5 / 2
+    tri = Part.Face(Part.makePolygon([V(cx - side / 2, cy - h / 3, z), V(cx + side / 2, cy - h / 3, z),
+                                      V(cx, cy + 2 * h / 3, z), V(cx - side / 2, cy - h / 3, z)])).extrude(V(0, 0, 0.5))
+    bat = box(cx - 22, cx + 22, cy - 14, cy + 6, z + 0.5, z + 0.9).fuse(box(cx - 6, cx + 6, cy + 6, cy + 11, z + 0.5, z + 0.9))
+    return tri, bat
+
+def text3d(txt, x, y, z, size=24.0):
+    for font in ("C:/Windows/Fonts/arialbd.ttf", "C:/Windows/Fonts/arial.ttf",
+                 "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"):
+        if os.path.exists(font):
+            break
+    else:
+        return None
+    try:
+        faces = []
+        for ch in Part.makeWireString(txt, font, size, 0):
+            if ch:
+                faces.append(Part.makeFace(ch, "Part::FaceMakerBullseye"))
+        sh = Part.makeCompound(faces).extrude(V(0, 0, 0.5))
+        sh.translate(V(x, y, z))
+        return sh
+    except Exception as e:
+        App.Console.PrintWarning(u"Texto 3D falhou (%s); marcações ficam só como placa.\n" % e)
+        return None
+
+label_lines = [u"LiFePO4 (LFP) · 15S8P", u"9,4 kWh · 48 V · 196 Ah"]
+for tag, zz, (cx, cy), ty in ((u"tampa", T, (XB / 2, 520.0), 330.0), (u"pack", zt_top + LINER, (XB / 2, 560.0), 230.0)):
+    tri, bat = w026(cx, cy, zz)
+    add("W026_" + tag, tri, C_YELLOW, g_reg, u"Símbolo W026 ISO 7010, 120 mm (%s)" % tag)
+    add("W026_icone_" + tag, bat, C_BLACK, g_reg, u"W026 · ícone de bateria (%s)" % tag)
+    for q, ln in enumerate(label_lines):
+        sh = text3d(ln, 30.0, ty - q * 40.0, zz)
+        if sh is None:
+            sh = box(30, 380, ty - q * 40.0, ty - q * 40.0 + 24, zz, zz + 0.5)
+        add("Marcacao_%s_%d" % (tag, q + 1), sh, C_BLACK, g_reg, u"Marcação (%s): %s · letras 24 mm" % (tag, ln))
+
+# ================================================================== DETALHE v3
+# Fixações ISO com rosca real (hélice varrida), corpos dos componentes com as cotas dos datasheets.
+# Fontes: TE EV200 (Ø58,19 mm; flange 68,28 × 42,0 mm entre furos M5; bornes M8×1,25; 0,43 kg),
+#         TE LEV100 (Ø39,5 mm; bornes M5 fêmea; fixação 2 × M4), Littelfuse JLLN200 Classe T (Ø27 × 61,9 mm),
+#         Orion Jr. 2 (181,4 × 101,9 × 38,1 mm), BYD FC46120 (Ø46,3 × 120,2 mm, 453 g).
+# Tudo o que não tem datasheet está marcado "≈" na etiqueta.
+# Desligar para abrir mais depressa: DETALHE = False (mantém o v2) ou ROSCAS_CELULAS = False (240 parafusos sem rosca).
+import math
+DETALHE = True
+ROSCAS = True            # roscas helicoidais reais nos pernos e parafusos de potência
+ROSCAS_CELULAS = True    # roscas também nos 240 parafusos M6 das células (o mais pesado)
+
+# M: (passo, chave s, altura porca m, altura cabeça k)  · ISO 261 / ISO 4032 / ISO 4017
+ISO = {3: (0.5, 5.5, 2.4, 2.0), 4: (0.7, 7.0, 3.2, 2.8), 5: (0.8, 8.0, 4.7, 3.5),
+       6: (1.0, 10.0, 5.2, 4.0), 8: (1.25, 13.0, 6.8, 5.3), 12: (1.5, 17.0, 6.0, 6.0), 16: (1.5, 22.0, 6.0, 6.0)}
+# anilha ISO 7089: (d1, d2, h)
+ANI = {3: (3.2, 7.0, 0.5), 4: (4.3, 9.0, 0.8), 5: (5.3, 10.0, 1.0), 6: (6.4, 12.0, 1.6), 8: (8.4, 16.0, 1.6)}
+C_STEEL = (0.70, 0.71, 0.74)
+C_ZINC = (0.78, 0.76, 0.62)
+C_TIN = (0.80, 0.80, 0.82)
+_cache = {}
+
+
+def _hexagono(s, h, z0=0.0):
+    r = s / math.sqrt(3.0)
+    pts = [V(r * math.cos(math.pi / 6 + k * math.pi / 3), r * math.sin(math.pi / 6 + k * math.pi / 3), z0) for k in range(6)]
+    pts.append(pts[0])
+    return Part.Face(Part.makePolygon(pts)).extrude(V(0, 0, h))
+
+
+def _poe(sh, p, d=None):
+    """Cópia de uma forma feita em torno de +Z na origem, posta no ponto p com o eixo na direção d."""
+    s = sh.copy()
+    s.Placement = App.Placement(V(*p), App.Rotation(V(0, 0, 1), V(*(d or (0, 0, 1)))))
+    return s
+
+
+def rosca(M, L, passo=None, com=True):
+    """Varão roscado M×L ao longo de +Z, de z=0 a z=L. Rosca métrica (perfil ≈ ISO 68) por hélice varrida."""
+    key = ("r", M, L, passo, com)
+    if key in _cache:
+        return _cache[key]
+    P_ = passo or ISO[M][0]
+    R = M / 2.0
+    r = R - 0.6134 * P_
+    sh = Part.makeCylinder(r, L, V(0, 0, 0), V(0, 0, 1))
+    if com and ROSCAS and L > 2 * P_:
+        try:
+            hel = Part.makeHelix(P_, L - P_, r - 0.05)
+            prof = Part.makePolygon([V(r - 0.05, 0, 0.06 * P_), V(R, 0, 0.44 * P_), V(R, 0, 0.56 * P_),
+                                     V(r - 0.05, 0, 0.94 * P_), V(r - 0.05, 0, 0.06 * P_)])
+            fil = Part.Wire(hel).makePipeShell([prof], True, True)
+            sh = Part.makeCompound([sh, fil])
+        except Exception as e:
+            App.Console.PrintWarning(u"Rosca M%g falhou (%s): fica lisa.\n" % (M, e))
+            sh = Part.makeCylinder(R, L, V(0, 0, 0), V(0, 0, 1))
+    _cache[key] = sh
+    return sh
+
+
+def porca(M):
+    key = ("p", M)
+    if key not in _cache:
+        P_, s, m, k = ISO[M]
+        n = _hexagono(s, m)
+        try:
+            n = n.cut(Part.makeCylinder(M / 2.0 - 0.5 * P_, m + 2, V(0, 0, -1), V(0, 0, 1)))
+        except Exception:
+            pass
+        _cache[key] = n
+    return _cache[key]
+
+
+def anilha(M, mola=False):
+    key = ("a", M, mola)
+    if key not in _cache:
+        d1, d2, h = ANI[M]
+        if mola:          # anilha de mola (DIN 127): secção quadrada ≈ 0,25 d
+            d2, h = d1 + 2 * 0.25 * M + 0.6, 0.25 * M
+        _cache[key] = Part.makeCylinder(d2 / 2, h, V(0, 0, 0), V(0, 0, 1)).cut(
+            Part.makeCylinder(d1 / 2, h + 2, V(0, 0, -1), V(0, 0, 1)))
+    return _cache[key]
+
+
+def parafuso_sext(M, L):
+    """ISO 4017: cabeça sextavada de z=-k a 0 (face de apoio em z=0), espiga de 0 a L."""
+    key = ("ps", M, L)
+    if key not in _cache:
+        P_, s, m, k = ISO[M]
+        _cache[key] = Part.makeCompound([_hexagono(s, k, -k), rosca(M, L)])
+    return _cache[key]
+
+
+def parafuso_abaulado(M, L, roscado=True):
+    """ISO 7380 (cabeça abaulada, sextavado interior): dk = 1,75 d, k = 0,55 d."""
+    key = ("pa", M, L, roscado)
+    if key not in _cache:
+        dk, k = 1.75 * M, 0.55 * M
+        head = Part.makeCompound([Part.makeCylinder(dk / 2, 0.4 * k, V(0, 0, -0.4 * k), V(0, 0, 1)),
+                                  Part.makeCone(dk / 2, 0.3 * dk, 0.6 * k, V(0, 0, -0.4 * k), V(0, 0, -1))])
+        try:
+            head = head.cut(_hexagono(0.5 * M, 0.5 * k, -k - 0.1))
+        except Exception:
+            pass
+        _cache[key] = Part.makeCompound([head, rosca(M, L, com=roscado)])
+    return _cache[key]
+
+
+def parafuso_cilindrico(M, L):
+    """ISO 4762 (DIN 912): dk = 1,6 d, k = d, sextavado interior."""
+    key = ("pc", M, L)
+    if key not in _cache:
+        head = Part.makeCylinder(0.8 * M, M, V(0, 0, -M), V(0, 0, 1))
+        try:
+            head = head.cut(_hexagono(0.8 * M, 0.6 * M, -M - 0.1))
+        except Exception:
+            pass
+        _cache[key] = Part.makeCompound([head, rosca(M, L)])
+    return _cache[key]
+
+
+def pilha(M, p, d, camadas, rosca_L=None, z_rosca=0.0):
+    """Empilha ao longo de d a partir de p: lista de ('a'|'m'|'p'|'t'|('e', esp)) = anilha, mola, porca,
+    terminal de anel (só ocupa espaço), espaço. Devolve (formas, cota final)."""
+    out, z = [], 0.0
+    for c in camadas:
+        q = [p[i] + d[i] * z for i in range(3)]
+        if c == 'a':
+            out.append(_poe(anilha(M), q, d)); z += ANI[M][2]
+        elif c == 'm':
+            out.append(_poe(anilha(M, True), q, d)); z += 0.25 * M
+        elif c == 'p':
+            out.append(_poe(porca(M), q, d)); z += ISO[M][2]
+        else:
+            z += c[1]
+    return out, z
+
+
+def lug(p, d, M, esp=3.0, larg=None):
+    """Terminal de anel cravado (só a palma): anel no plano normal a d."""
+    w = larg or 2.0 * M
+    return _poe(Part.makeCylinder(w / 2, esp, V(0, 0, 0), V(0, 0, 1)).cut(
+        Part.makeCylinder(M / 2 + 0.3, esp + 2, V(0, 0, -1), V(0, 0, 1))), p, d)
+
+
+def setshape(nm, sh, cor=None, label=None):
+    o = doc.getObject(nm)
+    o.Shape = sh
+    if cor and GUI and o.ViewObject:
+        o.ViewObject.ShapeColor = cor
+    if label:
+        o.Label = label
+    return o
+
+
+def cyl(r, h, p, d=(0, 0, 1)):
+    return Part.makeCylinder(r, h, V(*p), V(*d))
+
+
+def cone(r1, r2, h, p, d=(0, 0, 1)):
+    return Part.makeCone(r1, r2, h, V(*p), V(*d))
+
+
+def placa_furos(b, furos, eixo='z'):
+    """Caixa b com furos passantes (x, y, d) na direção do eixo."""
+    sh = box(*b)
+    cs = []
+    for (u, v, dd) in furos:
+        if eixo == 'z':
+            cs.append(cyl_z(u, v, b[4] - 1, b[5] + 1, dd))
+        elif eixo == 'y':
+            cs.append(cyl_y(u, b[2] - 1, b[3] + 1, v, dd))
+        else:
+            cs.append(cyl_x(b[0] - 1, b[1] + 1, u, v, dd))
+    return sh.cut(Part.makeCompound(cs)) if cs else sh
+
+
+if DETALHE:
+    g_det = grp("Detalhe", u"Detalhe v3 · fixações ISO com rosca e corpos dos datasheets", root)
+    zc = module_z(0)
+    c0, c1 = zc['cell']
+
+    # ---------------- células: crimp do polo +, chanfros das pontas
+    for i in range(S):
+        plus_up = (i % 2 == 0)
+        for j in range(P):
+            x, y = xc(j), yc(i)
+            b0, b1 = (c0, c1 - CAP_H) if plus_up else (c0 + CAP_H, c1)
+            R = D / 2
+            zg = (b1 - 7.0) if plus_up else (b0 + 5.5)          # gola de cravação a 5,5–7 mm da ponta +
+            parts = [cone(R - 0.8, R, 0.8, (x, y, b0)), cyl(R, zg - b0 - 0.8, (x, y, b0 + 0.8)),
+                     cyl(R - 0.9, 1.5, (x, y, zg)), cyl(R, b1 - zg - 1.5 - 0.8, (x, y, zg + 1.5)),
+                     cone(R, R - 0.8, 0.8, (x, y, b1 - 0.8))]
+            setshape("M1_S%d_C%d" % (i + 1, j + 1), Part.makeCompound(parts))
+
+    # ---------------- parafusos das células: ISO 7380 M6×10 + anilha ISO 7089 (cima e baixo)
+    for side in ('top', 'bot'):
+        k0, k1 = zc['con_' + side]
+        hw = []
+        for i in range(S):
+            for j in range(P):
+                x, y = xc(j), yc(i)
+                if side == 'top':
+                    hw.append(_poe(anilha(6), (x, y, k0)))
+                    hw.append(_poe(parafuso_abaulado(6, 10, ROSCAS_CELULAS), (x, y, k0 + 1.6), (0, 0, -1)))
+                else:
+                    hw.append(_poe(anilha(6), (x, y, k1), (0, 0, -1)))
+                    hw.append(_poe(parafuso_abaulado(6, 10, ROSCAS_CELULAS), (x, y, k1 - 1.6), (0, 0, 1)))
+        setshape("M1_Ferragens_" + side, Part.makeCompound(hw), C_STEEL,
+                 u"M1 · 120 parafusos ISO 7380 M6×10 inox A2 + anilha ISO 7089 (%s)" % (u"cima" if side == 'top' else u"baixo"))
+
+    # ---------------- EV200AAANA: flange com 2 furos M5 (68,28 × 42,0), corpo Ø58,19 / Ø51,94, bornes M8×1,25
+    ex, ey = EVC
+    hol = [(ex - 34.14, ey - 21.0), (ex + 34.14, ey + 21.0)]
+    body = [placa_furos(EVB, [(hx, hy, 5.72) for hx, hy in hol]),
+            cyl(29.1, 48.0, (ex, ey, EVB[5])), cone(29.1, 25.97, 3.0, (ex, ey, EVB[5] + 48.0)),
+            cyl(25.97, EV_TOP - EVB[5] - 54.0, (ex, ey, EVB[5] + 51.0)), cone(25.97, 23.5, 3.0, (ex, ey, EV_TOP - 3.0))]
+    for (x, y) in (EV_A, EV_B):
+        body.append(cyl(8.0, 4.0, (x, y, EV_TOP)))            # ressalto isolante dos bornes
+    for a in (0.0, 1.0):                                      # saída dos fios da bobina
+        body.append(cyl(2.2, 6.0, (ex - 29.1 + 1, ey - 6 + 12 * a, EVB[5] + 20), (-1, 0, 0)))
+    setshape("EV200", Part.makeCompound(body))
+    setshape("EV200_pernos", Part.makeCompound([_poe(rosca(8, 18), (x, y, EV_TOP)) for (x, y) in (EV_A, EV_B)]), C_STEEL,
+             u"EV200 · bornes macho M8×1,25 × 10 mm (rosca)")
+    hw = []
+    for (x, y) in (EV_A, EV_B):
+        hw.append(lug((x, y, EV_TOP + 4.0), (0, 0, 1), 8))
+        s_, _ = pilha(8, (x, y, EV_TOP + 7.0), (0, 0, 1), ['a', 'm', 'p'])
+        hw += s_
+    for hx, hy in hol:
+        hw.append(_poe(anilha(5), (hx, hy, EVB[5])))
+        hw.append(_poe(parafuso_sext(5, 12), (hx, hy, EVB[5] + 1.0), (0, 0, -1)))
+    add("EV200_ferragens", Part.makeCompound(hw), C_STEEL, g_det,
+        u"EV200 · terminais de anel 35 mm², anilha + anilha de mola + porca M8 inox (8,8–11 N·m); fixação 2 × M5 (1,7–3,3 N·m)")
+
+    # ---------------- fusível Classe T: base isolante + 2 terminais, fusível JLLN200 Ø27, lâminas, tampa
+    FY = F_Y
+    PED = [bx(F_IN - 12, F_IN + 12, FY - 12, FY + 12, FB[4] + 12, 110.0), bx(F_OUT - 12, F_OUT + 10, FY - 12, FY + 12, FB[4] + 12, 110.0)]
+    base = [box(FB[0], FB[1], FB[2] + 5, FB[3] - 5, FB[4], FB[4] + 12)] + [box(*b) for b in PED]
+    setshape("Suporte_fusivel", Part.makeCompound([box(*b) for b in posts]), C_WALL,
+             u"Suporte do fusível · 2 pés em cantoneira de alumínio")
+    add("Suporte_fusivel_base", Part.makeCompound(base), C_BLACK, g_det,
+        u"Porta-fusível Classe T (≈ Blue Sea 5502 / Littelfuse LFT): base isolante e 2 terminais com pernos M8")
+    zf = 111.5                                                   # eixo do fusível = meio das lâminas
+    fus = [cyl(13.5, 44.0, (F_IN + 23.5, FY, zf), (1, 0, 0)),
+           cyl(14.0, 4.5, (F_IN + 19.0, FY, zf), (1, 0, 0)), cyl(14.0, 4.5, (F_OUT - 23.5, FY, zf), (1, 0, 0))]
+    setshape("Fusivel_ClasseT", Part.makeCompound(fus), (0.86, 0.80, 0.66),
+             u"Fusível Classe T 200 A (ex.: Littelfuse JLLN200, Ø27 × 61,9 mm, 125 V DC, 20 kA) · a <200 mm do borne + (REQ_58/59)")
+    lam = [placa_furos(bx(F_IN - 10, F_IN + 20, FY - 10, FY + 10, 110.0, 113.0), [(F_IN, FY, 8.6)]),
+           placa_furos(bx(F_OUT - 20, F_OUT + 10, FY - 10, FY + 10, 110.0, 113.0), [(F_OUT, FY, 8.6)])]
+    add("Fusivel_laminas", Part.makeCompound(lam), C_CU, g_det, u"Fusível · lâminas de cobre (furo M8)")
+    SOLIDS["Fusivel_ClasseT"] = [bx(F_IN + 19, F_OUT - 19, FY - 14, FY + 14, zf - 14, zf + 14), bx(FB[0], FB[1], FB[2] + 5, FB[3] - 5, FB[4], FB[4] + 12)] + PED
+    setshape("Fusivel_pernos", Part.makeCompound([_poe(rosca(8, 26), (x, FY, 100.0)) for x in (F_IN, F_OUT)]), C_STEEL,
+             u"Porta-fusível · pernos M8×1,25 (rosca)")
+    hw = []
+    s_, _ = pilha(8, (F_IN, FY, 115.5), (0, 0, 1), ['a', 'm', 'p']); hw += s_
+    hw.append(lug((F_OUT, FY, 113.0), (0, 0, 1), 8))
+    s_, _ = pilha(8, (F_OUT, FY, 116.0), (0, 0, 1), ['a', 'm', 'p']); hw += s_
+    add("Fusivel_ferragens", Part.makeCompound(hw), C_STEEL, g_det, u"Fusível · anilha + mola + porca M8 inox nos dois pernos")
+    add("Suporte_fusivel_tampa", box(FB[0] - 2, FB[1] + 2, FB[2] + 2, FB[3] - 2, 126.5, 129.0), C_COVER, g_det,
+        u"Porta-fusível · tampa isolante transparente (IP2X)", transp=70)
+    # a barra + desce até à lâmina do fusível (antes passava por cima dos pernos)
+    bxa = [bx(xs0, xs1, F_Y - 10, yP + 6, zb0, zb1), bx(xs0, xs0 + BAR_T, F_Y - 10, F_Y + 10, 113.0, zb1),
+           bx(xs0, F_IN + 10, F_Y - 10, F_Y + 10, 113.0, 115.5)]
+    setshape("Barra_pos_1", Part.makeCompound([placa_furos(bxa[2], [(F_IN, F_Y, 8.6)]), box(*bxa[0]), box(*bxa[1])]),
+             label=u"Barra + 20×2,5: patilha S15 → desce → lâmina de entrada do fusível (furo M8)")
+    cab = [P3(F_OUT, F_Y, 119.0), P3(332, F_Y, 119.0), P3(332, -92, 119.0), P3(332, -92, 105), P3(215, -92, 105), CMS["p_in"]]
+    setshape("Cabo_pos_fusivel_corte", wire(cab, D35))
+    WIRES[:] = [w for w in WIRES if w[0] != "Cabo_pos_fusivel_corte"] + [("Cabo_pos_fusivel_corte", cab, D35)]
+
+    # ---------------- corte manual: corpo, barreira entre polos, pés de fixação, pernos M8 roscados
+    cm = [box(*CM), box(CM[0], CM[1], CM[3], CM[3] + 12, 88.5, 91.5),
+          box(CM[0] + 8, CM[0] + 92, CM[2] + 4, CM[3] - 4, CM[5], CM[5] + 4)]
+    for xx in (230.0, 270.0):
+        cm.append(box(xx - 1.5, xx + 1.5, CM[3], CM[3] + 12, CM[4] + 2, CM[5] - 2))
+    setshape("Corte_manual", Part.makeCompound(cm))
+    pes = [placa_furos(bx(CM[0], CM[0] + 4, CM[2] + 5, CM[3] - 5, ZF, CM[4]), []),
+           placa_furos(bx(CM[1] - 4, CM[1], CM[2] + 5, CM[3] - 5, ZF, CM[4]), []),
+           placa_furos(bx(CM[0] - 14, CM[0] + 4, CM[2] + 5, CM[3] - 5, ZF, ZF + 3), [(CM[0] - 7, CM_C[1], 5.5)]),
+           placa_furos(bx(CM[1] - 4, CM[1] + 14, CM[2] + 5, CM[3] - 5, ZF, ZF + 3), [(CM[1] + 7, CM_C[1], 5.5)])]
+    add("Corte_manual_suporte", Part.makeCompound(pes), C_WALL, g_det, u"Corte manual · suporte em chapa quinada 3 mm, 2 × M5 ao fundo")
+    setshape("Corte_manual_pernos", Part.makeCompound([_poe(rosca(8, 16), (x, CM[3] - 2, z), (0, 1, 0)) for (x, _, z) in CMS.values()]),
+             C_STEEL, u"Corte manual · pernos M8×1,25 (rosca)")
+    hw = []
+    for (x, _, z) in CMS.values():
+        hw.append(lug((x, CM[3], z), (0, 1, 0), 8))
+        s_, _ = pilha(8, (x, CM[3] + 3, z), (0, 1, 0), ['a', 'm', 'p']); hw += s_
+    for xx in (CM[0] - 7, CM[1] + 7):
+        hw.append(_poe(parafuso_sext(5, 10), (xx, CM_C[1], ZF + 3), (0, 0, -1)))
+    add("Corte_manual_ferragens", Part.makeCompound(hw), C_STEEL, g_det, u"Corte manual · terminais, anilhas e porcas M8; parafusos M5 do suporte")
+
+    # ---------------- barramentos: barra com 6 furos, isoladores sextavados, pernos M8 roscados + porca
+    for nm, bb, col in (("Barramento_pos", BP, C_RED), ("Barramento_neg", BN, C_BLACK)):
+        yb = (bb[2] + bb[3]) / 2
+        setshape(nm, placa_furos(bb, [(xx, yb, 8.4) for xx in BXS]))
+        iso = [_poe(_hexagono(17.0, bb[4] - ZF), (xx, yb, ZF)) for xx in (bb[0] + 8, bb[1] - 8)]
+        add(nm + "_isoladores", Part.makeCompound(iso), col, g_det, u"%s · 2 isoladores sextavados M8 (poliéster com fibra)" % nm)
+        setshape(nm + "_pernos", Part.makeCompound([_poe(rosca(8, 16), (xx, yb, bb[4] - 1.0)) for xx in BXS]))
+        hw = []
+        for xx in BXS:
+            s_, _ = pilha(8, (xx, yb, bb[5]), (0, 0, 1), ['a', 'p']); hw += s_
+        hw += [_poe(parafuso_sext(8, 12), (xx, yb, 0.0), (0, 0, 1)) for xx in (bb[0] + 8, bb[1] - 8)]
+        add(nm + "_ferragens", Part.makeCompound(hw), C_STEEL, g_det, u"%s · anilhas e porcas M8 (o terminal do cabo vai entre a barra e a anilha)" % nm)
+
+    # ---------------- LEV100 (carga e solar): base com 2 × M4, corpo Ø39,5, cabeça com 2 bornes M5 fêmea
+    for nm, bb in (("LEV100_carga", L1), ("LEV100_solar", L2)):
+        cx_, cy_ = (bb[0] + bb[1]) / 2, (bb[2] + bb[3]) / 2
+        hol = [(bb[0] + 5, cy_), (bb[1] - 5, cy_)]
+        lev = [placa_furos(bx(bb[0], bb[1], cy_ - 12, cy_ + 12, ZF, ZF + 3), [(hx, hy, 4.5) for hx, hy in hol]),
+               cyl(19.75, 44.0, (cx_, cy_, ZF + 3)),
+               box(bb[0] + 4, bb[1] - 4, cy_ - 10.5, cy_ + 10.5, ZF + 47.0, bb[5])]
+        lev.append(cyl(1.0, 8.0, (cx_, cy_ - 19.75, ZF + 20), (0, -1, 0)))
+        setshape(nm, Part.makeCompound(lev))
+        bor = [(bb[0] + 15, cy_), (bb[1] - 15, cy_)]
+        hw = []
+        for (x, y) in bor:
+            hw.append(lug((x, y, bb[5]), (0, 0, 1), 5, 2.0))
+            hw.append(_poe(anilha(5), (x, y, bb[5] + 2.0)))
+            hw.append(_poe(parafuso_sext(5, 10), (x, y, bb[5] + 3.0), (0, 0, -1)))
+        for hx, hy in hol:
+            hw.append(_poe(parafuso_sext(4, 8), (hx, hy, ZF + 3), (0, 0, -1)))
+        setshape(nm + "_bornes", Part.makeCompound(hw), C_STEEL,
+                 u"%s · parafusos M5×10 nos bornes fêmea (3,4–4,5 N·m) e 2 × M4 de fixação (máx. 2,3 N·m)" % nm)
+
+    # ---------------- Orion Jr. 2: caixa, abas de fixação, conectores no topo, etiqueta e LED
+    ob = OB
+    oy0, oy1 = ob[2], ob[3]
+    orion = [box(ob[0] + 2, ob[1] - 2, oy0, oy1, ob[4], ob[5]),
+             box(ob[0], ob[1], oy0 + 4, oy1 - 4, ob[4] + 2, ob[5] - 2)]
+    setshape("BMS_Orion_Jr2", Part.makeCompound(orion))
+    con = [box(ob[0] + 20, ob[0] + 54, oy0 + 12, oy0 + 26, ob[5], ob[5] + 12),
+           box(ob[0] + 62, ob[0] + 96, oy0 + 12, oy0 + 26, ob[5], ob[5] + 12),
+           box(ob[0] + 110, ob[0] + 140, oy0 + 12, oy0 + 26, ob[5], ob[5] + 12),
+           box(ob[0] + 150, ob[0] + 166, oy0 + 12, oy0 + 26, ob[5], ob[5] + 10)]
+    add("BMS_Orion_conectores", Part.makeCompound(con), C_BLACK, g_det,
+        u"Orion Jr. 2 · fichas: 2 × tomadas de células (TE 1318389-1), I/O principal (TE 1376360-1), sensor Hall")
+    add("BMS_Orion_etiqueta", Part.makeCompound([box(ob[0] + 30, ob[1] - 30, oy0 - 0.3, oy0, ob[4] + 30, ob[5] - 25),
+                                                 cyl(2.0, 1.0, (ob[1] - 15, oy0, ob[5] - 12), (0, -1, 0))]), C_WIRE, g_det,
+        u"Orion Jr. 2 · etiqueta e LED de estado")
+    tabs, hw = [], []
+    for xx in (ob[0] - 8, ob[1]):
+        for zz in (ob[4] + 10, ob[5] - 25):
+            tabs.append(placa_furos(bx(xx, xx + 8, oy1 - 3, oy1, zz, zz + 15), [(xx + 4, zz + 7.5, 5.5)], 'y'))
+            hw.append(_poe(parafuso_sext(5, 12), (xx + 4, oy1 - 3, zz + 7.5), (0, 1, 0)))
+    add("BMS_Orion_fixacao", Part.makeCompound(tabs + hw), C_STEEL, g_det, u"Orion Jr. 2 · 4 abas + parafusos M5 à divisória")
+
+    # ---------------- sensor Hall: fixação e ficha
+    hx_ = (HB[0] + HB[1]) / 2
+    add("Sensor_Hall_conector", Part.makeCompound([box(HB[0] + 3, HB[1] - 3, HB[2] + 30, HB[3] - 30, HB[5], HB[5] + 9),
+                                                   placa_furos(bx(HB[0], HB[1], HB[2] - 12, HB[2], ZF, ZF + 3), [(hx_, HB[2] - 6, 4.5)]),
+                                                   box(HB[0] + 10, HB[1] - 10, HB[2] - 2, HB[2], ZF, HB[4] + 10)]),
+        C_BLACK, g_det, u"Sensor Hall · ficha (TE 1-1456426-5) e suporte ao fundo")
+
+    # ---------------- DC-DC: base com 4 furos, corpo, alhetas, régua de bornes
+    dc = DC
+    fins = [box(dc[0] + 8 + q * 11, dc[0] + 10 + q * 11, dc[2] + 6, dc[3] - 6, dc[5] - 4, dc[5]) for q in range(8)]
+    setshape("DCDC_48_12", Part.makeCompound([placa_furos(bx(dc[0], dc[1], dc[2], dc[3], ZF, ZF + 2.5),
+                                                          [(dc[0] + 5, dc[2] + 5, 4.5), (dc[1] - 5, dc[2] + 5, 4.5),
+                                                           (dc[0] + 5, dc[3] - 5, 4.5), (dc[1] - 5, dc[3] - 5, 4.5)]),
+                                              box(dc[0] + 10, dc[1] - 10, dc[2] + 3, dc[3] - 3, ZF + 2.5, dc[5] - 4)] + fins))
+    add("DCDC_48_12_bornes", Part.makeCompound([box(dc[1] - 10, dc[1] - 1, dc[2] + 8, dc[3] - 8, ZF + 2.5, ZF + 16)] +
+                                                [_poe(parafuso_cilindrico(3, 6), (dc[1] - 5.5, dc[2] + 14 + q * 10.5, ZF + 16), (0, 0, -1)) for q in range(4)]),
+        C_SIG, g_det, u"DC-DC · régua de 4 bornes (48 V +/−, 12 V +/−)")
+
+    # ---------------- pré-carga: relé em base, resistência de alumínio com alhetas
+    pr, prr = PR, PRR
+    setshape("Precarga_rele", Part.makeCompound([box(pr[0], pr[1], pr[2], pr[3], ZF, ZF + 8),
+                                                 box(pr[0] + 1, pr[1] - 1, pr[2] + 1, pr[3] - 1, ZF + 8, pr[5])]))
+    res = [placa_furos(bx(prr[0], prr[1], prr[2], prr[3], ZF, ZF + 2), [(prr[0] + 3.5, prr[2] + 4, 3.4), (prr[1] - 3.5, prr[3] - 4, 3.4)]),
+           box(prr[0] + 4, prr[1] - 4, prr[2] + 3, prr[3] - 3, ZF + 2, prr[5] - 2)]
+    res += [box(prr[0] + 4, prr[1] - 4, prr[2] + 5 + q * 6, prr[2] + 6.5 + q * 6, prr[5] - 2, prr[5]) for q in range(3)]
+    setshape("Precarga_resistencia", Part.makeCompound(res))
+    setshape("Rele_KR", Part.makeCompound([box(KR[0], KR[1], KR[2], KR[3], ZF, ZF + 8),
+                                           placa_furos(bx(KR[0] - 8, KR[0], KR[2] + 10, KR[3] - 10, ZF, ZF + 2), [(KR[0] - 4, (KR[2] + KR[3]) / 2, 4.5)]),
+                                           box(KR[0] + 1, KR[1] - 1, KR[2] + 1, KR[3] - 1, ZF + 8, KR[5])]))
+
+    # ---------------- porta-fusíveis dos ramos: calha DIN, bornes
+    add("Calha_DIN", placa_furos(bx(FS[0] - 4, FS[1] + 4, FS[2] - 10, FS[3] + 10, ZF, ZF + 7.5), []), C_STEEL, g_det,
+        u"Calha DIN 35 mm (EN 60715) do porta-fusível solar")
+    setshape("Fusivel_solar", Part.makeCompound([box(FS[0], FS[1], FS[2], FS[3], ZF + 7.5, FS[5] - 8),
+                                                 box(FS[0] + 2, FS[1] - 2, FS[2] + 15, FS[3] - 15, FS[5] - 8, FS[5])] +
+                                                [cyl(2.5, 2.0, ((FS[0] + FS[1]) / 2, yy, FS[5] - 8)) for yy in (FS[2] + 7, FS[3] - 7)]))
+
+    # ---------------- conectores na parede da proa: parafusos de flange com porca do lado de dentro
+    hw = []
+    for (x0, x1, z0, z1, M, inset) in ((PCF[0], PCF[1], PCF[4], PCF[5], 4, 7.0),
+                                       (LT[0] - 12.8, LT[0] + 12.8, LT[1] - 12.8, LT[1] + 12.8, 3, 3.5)):
+        for xx in (x0 + inset, x1 - inset):
+            for zz in (z0 + inset, z1 - inset):
+                hw.append(_poe(parafuso_cilindrico(M, 10), (xx, YO[0] - 3, zz), (0, 1, 0)))
+                s_, _ = pilha(M, (xx, YO[1], zz), (0, 1, 0), ['a', 'p']); hw += s_
+    for a in range(4):
+        xx = CH[0] + 15.5 * math.cos(math.pi / 4 + a * math.pi / 2)
+        zz = CH[1] + 15.5 * math.sin(math.pi / 4 + a * math.pi / 2)
+        hw.append(_poe(parafuso_cilindrico(3, 10), (xx, YO[0] - 3, zz), (0, 1, 0)))
+    add("Conectores_ferragens", Part.makeCompound(hw), C_STEEL, g_det,
+        u"Conectores · parafusos de flange inox (M4 propulsão, M3 LTW/carga) com anilha e porca por dentro + vedante")
+    gl_ = [_poe(_hexagono(22.0, 8.0), (GS[0], YO[0] - 3, GS[1]), (0, -1, 0)),
+           cyl(10.0, 7.0, (GS[0], YO[0] - 11, GS[1]), (0, -1, 0)), cone(10.0, 6.0, 3.0, (GS[0], YO[0] - 18, GS[1]), (0, -1, 0)),
+           _poe(rosca(16, 14, 1.5), (GS[0], YO[0], GS[1]), (0, 1, 0)),
+           _poe(_hexagono(22.0, 5.0), (GS[0], YO[1], GS[1]), (0, 1, 0))]
+    setshape("Bucim_solar", Part.makeCompound(gl_), label=u"Bucim M16×1,5 IP68 (rosca e contraporca) do ramo solar")
+    setshape("Valvula_sobrepressao", doc.getObject("Valvula_sobrepressao").Shape.fuse(
+        _poe(_hexagono(36.0, 5.0), (VV_X, Y_FAR - 5.0, VV_Z), (0, -1, 0))))
+
+    # ---------------- tampas: parafusos ISO 4762 M5×12 + anilha, em porcas de rebite M5 na aba
+    pos = []
+    for ya, yb in zip(lid_y[:-1], lid_y[1:]):           # mesmas posições que o v2
+        n = max(2, int((yb - ya) // 100))
+        for q in range(n + 1):
+            yy = ya + 8 + q * (yb - ya - 16) / n
+            for xx in (-FL / 2, XB + FL / 2):
+                pos.append((xx, yy))
+        for q in range(1, 4):
+            xx = -FL + q * (XB + 2 * FL) / 4
+            for yy in ((ya + FL / 2) if ya == lid_y[0] else None, (yb - FL / 2) if yb == lid_y[-1] else None):
+                if yy is not None:
+                    pos.append((xx, yy))
+    rn = Part.makeCylinder(3.5, 6.0, V(0, 0, 0), V(0, 0, 1)).cut(Part.makeCylinder(2.5, 8, V(0, 0, -1), V(0, 0, 1)))
+    scr = []
+    for (xx, yy) in pos:
+        scr.append(_poe(anilha(5), (xx, yy, T)))
+        scr.append(_poe(parafuso_cilindrico(5, 12), (xx, yy, T + 1.0), (0, 0, -1)))
+        scr.append(_poe(rn, (xx, yy, ZW), (0, 0, -1)))
+    setshape("Parafusos_tampa", Part.makeCompound(scr), C_STEEL,
+             u"Tampas · %d parafusos ISO 4762 M5×12 inox + anilha, em porcas de rebite M5 na aba" % len(pos))
+
+    # ---------------- patas: parafuso M8×25 + anilha ao casco
+    hw = []
+    for yy in (YA + 40, (YA + YB) / 2 - 150, (YA + YB) / 2 + 150, YB - 40):
+        for (x0, x1) in ((-30.0, 0.0), (XB, XB + 30.0)):
+            xh = (x0 + x1) / 2 + (-5 if x0 < 0 else 5)
+            hw.append(_poe(anilha(8), (xh, yy, 6.0)))
+            hw.append(_poe(parafuso_sext(8, 25), (xh, yy, 7.6), (0, 0, -1)))
+    add("Patas_ferragens", Part.makeCompound(hw), C_STEEL, g_det, u"Patas · 8 parafusos M8×25 inox + anilha ao casco")
+
+    # ---------------- terminais de anel cravados nas pontas dos cabos de potência (manga termorretrátil)
+    ter = []
+    for (nm, pts, d) in WIRES:
+        if d < D16 - 0.1 or nm.startswith("Sense"):
+            continue
+        for a, b in ((pts[0], pts[1]), (pts[-1], pts[-2])):
+            va, vb = V(*a), V(*b)
+            L = (vb - va).Length
+            if L < 1e-6:
+                continue
+            u = ((vb.x - va.x) / L, (vb.y - va.y) / L, (vb.z - va.z) / L)
+            ter.append(_poe(Part.makeCylinder(d / 2 + 1.0, min(16.0, L * 0.8), V(0, 0, 0), V(0, 0, 1)), a, u))
+    add("Terminais_anel", Part.makeCompound(ter), C_TIN, g_det,
+        u"Terminais de anel estanhados cravados (35 mm² e 16 mm²) com manga termorretrátil")
+
+doc.recompute()
+
+# ------------------------------------------------------------------ resumo e vista
+LTOT = YB - YA
+info = (u"Bateria %dS%dP: %d células\n"
+        u"Envelope das células (designer): %.1f x %.1f x %.1f mm\n"
+        u"Caixa (sem aba/patas): %.1f x %.1f x %.1f mm · com aba: %.1f x %.1f\n") % (
+    S, P, S * P, Le, We, 2 * WALL + Hm, XB, LTOT, T, XB + 2 * FL, LTOT + 2 * FL)
+App.Console.PrintMessage(info)
+
+try:
+    here = os.path.dirname(os.path.abspath(__file__))
+    doc.saveAs(os.path.join(here, "bateria_15S8P_v3.FCStd"))
+    App.Console.PrintMessage(u"Guardado em %s\n" % os.path.join(here, "bateria_15S8P_v3.FCStd"))
+except Exception as e:
+    App.Console.PrintWarning(u"Não guardei automaticamente (%s). Usa Ficheiro > Guardar.\n" % e)
+
+if GUI:
+    v = Gui.ActiveDocument.ActiveView
+    v.viewIsometric()
+    Gui.SendMsgToActiveView("ViewFit")
