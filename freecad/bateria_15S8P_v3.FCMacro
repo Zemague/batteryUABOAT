@@ -777,6 +777,30 @@ C_STEEL = (0.70, 0.71, 0.74)
 C_ZINC = (0.78, 0.76, 0.62)
 C_TIN = (0.80, 0.80, 0.82)
 _cache = {}
+BOM = {}     # lista de peças compradas: ref -> {"q": quantidade, "p": 1.ª posição, "lib": objeto de biblioteca}
+REFS = {}    # id(forma da biblioteca) -> ref (cada cópia posta com _poe conta 1)
+
+
+_CUR = [None]     # objeto onde a peça fica (para a quantidade por passo de montagem)
+
+
+def ctx(nome):
+    _CUR[0] = nome
+
+
+def bom(ref, n=1, p=None):
+    e = BOM.setdefault(ref, {"q": 0, "p": None, "lib": None, "by": {}})
+    e["q"] += n
+    pp = [round(float(v), 1) for v in p] if p is not None else None
+    if e["p"] is None:
+        e["p"] = pp
+    b = e["by"].setdefault(_CUR[0] or "?", {"q": 0, "p": pp})
+    b["q"] += n
+
+
+def _reg(sh, ref):
+    REFS[id(sh)] = ref
+    return sh
 
 
 def _hexagono(s, h, z0=0.0):
@@ -790,6 +814,8 @@ def _poe(sh, p, d=None):
     """Cópia de uma forma feita em torno de +Z na origem, posta no ponto p com o eixo na direção d."""
     s = sh.copy()
     s.Placement = App.Placement(V(*p), App.Rotation(V(0, 0, 1), V(*(d or (0, 0, 1)))))
+    if id(sh) in REFS:
+        bom(REFS[id(sh)], 1, p)
     return s
 
 
@@ -825,7 +851,7 @@ def porca(M):
             n = n.cut(Part.makeCylinder(M / 2.0 - 0.5 * P_, m + 2, V(0, 0, -1), V(0, 0, 1)))
         except Exception:
             pass
-        _cache[key] = n
+        _cache[key] = _reg(n, u"Porca sextavada ISO 4032 M%d inox A2" % M)
     return _cache[key]
 
 
@@ -835,8 +861,9 @@ def anilha(M, mola=False):
         d1, d2, h = ANI[M]
         if mola:          # anilha de mola (DIN 127): secção quadrada ≈ 0,25 d
             d2, h = d1 + 2 * 0.25 * M + 0.6, 0.25 * M
-        _cache[key] = Part.makeCylinder(d2 / 2, h, V(0, 0, 0), V(0, 0, 1)).cut(
-            Part.makeCylinder(d1 / 2, h + 2, V(0, 0, -1), V(0, 0, 1)))
+        _cache[key] = _reg(Part.makeCylinder(d2 / 2, h, V(0, 0, 0), V(0, 0, 1)).cut(
+            Part.makeCylinder(d1 / 2, h + 2, V(0, 0, -1), V(0, 0, 1))),
+            (u"Anilha de mola DIN 127 M%d inox" if mola else u"Anilha ISO 7089 M%d inox") % M)
     return _cache[key]
 
 
@@ -845,7 +872,7 @@ def parafuso_sext(M, L):
     key = ("ps", M, L)
     if key not in _cache:
         P_, s, m, k = ISO[M]
-        _cache[key] = Part.makeCompound([_hexagono(s, k, -k), rosca(M, L)])
+        _cache[key] = _reg(Part.makeCompound([_hexagono(s, k, -k), rosca(M, L)]), u"Parafuso sextavado ISO 4017 M%d×%d inox A2" % (M, L))
     return _cache[key]
 
 
@@ -860,7 +887,7 @@ def parafuso_abaulado(M, L, roscado=True):
             head = head.cut(_hexagono(0.5 * M, 0.5 * k, -k - 0.1))
         except Exception:
             pass
-        _cache[key] = Part.makeCompound([head, rosca(M, L, com=roscado)])
+        _cache[key] = _reg(Part.makeCompound([head, rosca(M, L, com=roscado)]), u"Parafuso abaulado ISO 7380 M%d×%d inox A2" % (M, L))
     return _cache[key]
 
 
@@ -873,7 +900,7 @@ def parafuso_cilindrico(M, L):
             head = head.cut(_hexagono(0.8 * M, 0.6 * M, -M - 0.1))
         except Exception:
             pass
-        _cache[key] = Part.makeCompound([head, rosca(M, L)])
+        _cache[key] = _reg(Part.makeCompound([head, rosca(M, L)]), u"Parafuso cilíndrico ISO 4762 M%d×%d inox A2" % (M, L))
     return _cache[key]
 
 
@@ -953,6 +980,7 @@ if DETALHE:
 
     # ---------------- parafusos das células: ISO 7380 M6×10 + anilha ISO 7089 (cima e baixo)
     for side in ('top', 'bot'):
+        ctx("M1_Ferragens_" + side)
         k0, k1 = zc['con_' + side]
         hw = []
         for i in range(S):
@@ -981,6 +1009,7 @@ if DETALHE:
     setshape("EV200_pernos", Part.makeCompound([_poe(rosca(8, 18), (x, y, EV_TOP)) for (x, y) in (EV_A, EV_B)]), C_STEEL,
              u"EV200 · bornes macho M8×1,25 × 10 mm (rosca)")
     hw = []
+    ctx("EV200_ferragens")
     for (x, y) in (EV_A, EV_B):
         hw.append(lug((x, y, EV_TOP + 4.0), (0, 0, 1), 8))
         s_, _ = pilha(8, (x, y, EV_TOP + 7.0), (0, 0, 1), ['a', 'm', 'p'])
@@ -1011,6 +1040,7 @@ if DETALHE:
     setshape("Fusivel_pernos", Part.makeCompound([_poe(rosca(8, 26), (x, FY, 100.0)) for x in (F_IN, F_OUT)]), C_STEEL,
              u"Porta-fusível · pernos M8×1,25 (rosca)")
     hw = []
+    ctx("Fusivel_ferragens")
     s_, _ = pilha(8, (F_IN, FY, 115.5), (0, 0, 1), ['a', 'm', 'p']); hw += s_
     hw.append(lug((F_OUT, FY, 113.0), (0, 0, 1), 8))
     s_, _ = pilha(8, (F_OUT, FY, 116.0), (0, 0, 1), ['a', 'm', 'p']); hw += s_
@@ -1040,6 +1070,7 @@ if DETALHE:
     setshape("Corte_manual_pernos", Part.makeCompound([_poe(rosca(8, 16), (x, CM[3] - 2, z), (0, 1, 0)) for (x, _, z) in CMS.values()]),
              C_STEEL, u"Corte manual · pernos M8×1,25 (rosca)")
     hw = []
+    ctx("Corte_manual_ferragens")
     for (x, _, z) in CMS.values():
         hw.append(lug((x, CM[3], z), (0, 1, 0), 8))
         s_, _ = pilha(8, (x, CM[3] + 3, z), (0, 1, 0), ['a', 'm', 'p']); hw += s_
@@ -1050,8 +1081,10 @@ if DETALHE:
     # ---------------- barramentos: barra com 6 furos, isoladores sextavados, pernos M8 roscados + porca
     for nm, bb, col in (("Barramento_pos", BP, C_RED), ("Barramento_neg", BN, C_BLACK)):
         yb = (bb[2] + bb[3]) / 2
+        ctx(nm + "_ferragens")
         setshape(nm, placa_furos(bb, [(xx, yb, 8.4) for xx in BXS]))
         iso = [_poe(_hexagono(17.0, bb[4] - ZF), (xx, yb, ZF)) for xx in (bb[0] + 8, bb[1] - 8)]
+        bom(u"Isolador sextavado M8 × %g mm" % (bb[4] - ZF), 2, (bb[0] + 8, yb, ZF))
         add(nm + "_isoladores", Part.makeCompound(iso), col, g_det, u"%s · 2 isoladores sextavados M8 (poliéster com fibra)" % nm)
         setshape(nm + "_pernos", Part.makeCompound([_poe(rosca(8, 16), (xx, yb, bb[4] - 1.0)) for xx in BXS]))
         hw = []
@@ -1071,6 +1104,7 @@ if DETALHE:
         setshape(nm, Part.makeCompound(lev))
         bor = [(bb[0] + 15, cy_), (bb[1] - 15, cy_)]
         hw = []
+        ctx(nm + "_bornes")
         for (x, y) in bor:
             hw.append(lug((x, y, bb[5]), (0, 0, 1), 5, 2.0))
             hw.append(_poe(anilha(5), (x, y, bb[5] + 2.0)))
@@ -1096,6 +1130,7 @@ if DETALHE:
                                                  cyl(2.0, 1.0, (ob[1] - 15, oy0, ob[5] - 12), (0, -1, 0))]), C_WIRE, g_det,
         u"Orion Jr. 2 · etiqueta e LED de estado")
     tabs, hw = [], []
+    ctx("BMS_Orion_fixacao")
     for xx in (ob[0] - 8, ob[1]):
         for zz in (ob[4] + 10, ob[5] - 25):
             tabs.append(placa_furos(bx(xx, xx + 8, oy1 - 3, oy1, zz, zz + 15), [(xx + 4, zz + 7.5, 5.5)], 'y'))
@@ -1111,6 +1146,7 @@ if DETALHE:
 
     # ---------------- DC-DC: base com 4 furos, corpo, alhetas, régua de bornes
     dc = DC
+    ctx("DCDC_48_12_bornes")
     fins = [box(dc[0] + 8 + q * 11, dc[0] + 10 + q * 11, dc[2] + 6, dc[3] - 6, dc[5] - 4, dc[5]) for q in range(8)]
     setshape("DCDC_48_12", Part.makeCompound([placa_furos(bx(dc[0], dc[1], dc[2], dc[3], ZF, ZF + 2.5),
                                                           [(dc[0] + 5, dc[2] + 5, 4.5), (dc[1] - 5, dc[2] + 5, 4.5),
@@ -1141,6 +1177,7 @@ if DETALHE:
 
     # ---------------- conectores na parede da proa: parafusos de flange com porca do lado de dentro
     hw = []
+    ctx("Conectores_ferragens")
     for (x0, x1, z0, z1, M, inset) in ((PCF[0], PCF[1], PCF[4], PCF[5], 4, 7.0),
                                        (LT[0] - 12.8, LT[0] + 12.8, LT[1] - 12.8, LT[1] + 12.8, 3, 3.5)):
         for xx in (x0 + inset, x1 - inset):
@@ -1174,8 +1211,10 @@ if DETALHE:
             for yy in ((ya + FL / 2) if ya == lid_y[0] else None, (yb - FL / 2) if yb == lid_y[-1] else None):
                 if yy is not None:
                     pos.append((xx, yy))
-    rn = Part.makeCylinder(3.5, 6.0, V(0, 0, 0), V(0, 0, 1)).cut(Part.makeCylinder(2.5, 8, V(0, 0, -1), V(0, 0, 1)))
+    rn = _reg(Part.makeCylinder(3.5, 6.0, V(0, 0, 0), V(0, 0, 1)).cut(Part.makeCylinder(2.5, 8, V(0, 0, -1), V(0, 0, 1))),
+              u"Porca de rebite M5 (alumínio, aba 0,5–3 mm)")
     scr = []
+    ctx("Parafusos_tampa")
     for (xx, yy) in pos:
         scr.append(_poe(anilha(5), (xx, yy, T)))
         scr.append(_poe(parafuso_cilindrico(5, 12), (xx, yy, T + 1.0), (0, 0, -1)))
@@ -1185,6 +1224,7 @@ if DETALHE:
 
     # ---------------- patas: parafuso M8×25 + anilha ao casco
     hw = []
+    ctx("Patas_ferragens")
     for yy in (YA + 40, (YA + YB) / 2 - 150, (YA + YB) / 2 + 150, YB - 40):
         for (x0, x1) in ((-30.0, 0.0), (XB, XB + 30.0)):
             xh = (x0 + x1) / 2 + (-5 if x0 < 0 else 5)
@@ -1206,6 +1246,61 @@ if DETALHE:
             ter.append(_poe(Part.makeCylinder(d / 2 + 1.0, min(16.0, L * 0.8), V(0, 0, 0), V(0, 0, 1)), a, u))
     add("Terminais_anel", Part.makeCompound(ter), C_TIN, g_det,
         u"Terminais de anel estanhados cravados (35 mm² e 16 mm²) com manga termorretrátil")
+
+    # ---------------- cabos (comprimento) e terminais para a lista de peças
+    SEC = {D35: u"35 mm²", D16: u"16 mm²", D4: u"4 mm²", D25: u"2,5 mm²", DCTL: u"0,5 mm²", SENSE_D: u"0,5 mm²"}
+    COR = {C_RED: u"vermelho", C_BLACK: u"preto", C_ORANGE: u"laranja"}
+    for (nm, pts, d) in WIRES:
+        L = sum((V(*b) - V(*a)).Length for a, b in zip(pts[:-1], pts[1:])) / 1000.0
+        o = doc.getObject(nm)
+        cor = COR.get(tuple(o.ViewObject.ShapeColor[:3]), u"") if (GUI and o and o.ViewObject) else u""
+        ctx(nm)
+        ref = u"Cabo %s %s" % (SEC[d], cor) if d in SEC else u"Cabo de sinal Ø%g mm" % d
+        bom(ref.strip() + u" (m)", L, pts[0])
+        if d >= D16 - 0.1 and not nm.startswith("Sense"):
+            bom(u"Terminal de anel cravado %s + termorretrátil" % SEC[d], 2, pts[0])
+    for lb in ("pos", "neg"):                        # cabos de propulsão: 2 m cada (no modelo só se vê o início)
+        ctx("Cabo_propulsao_" + lb)
+        bom(u"Cabo 35 mm² laranja (m)", 2.0, (PC[0], YO[0] - 100, PC[1]))
+        bom(u"Terminal de anel cravado 35 mm² + termorretrátil", 1, (PC[0], YO[0] - 100, PC[1]))
+    ctx(None)
+    for k_ in list(BOM):
+        if k_.endswith(u"(m)"):
+            BOM[k_]["q"] = round(BOM[k_]["q"] * 1.15 + 0.05, 1)       # +15 % para cortes e folgas
+            for b in BOM[k_]["by"].values():
+                b["q"] = round(b["q"] * 1.15, 2)
+
+    # ---------------- biblioteca: uma peça de cada fixação, escondida (para miniaturas e consulta)
+    g_lib = grp("Biblioteca", u"Biblioteca de fixações (escondida)", root)
+    k_ = 0
+    for key, shp in list(_cache.items()):
+        ref = REFS.get(id(shp))
+        if not ref or ref not in BOM or BOM[ref]["lib"]:
+            continue
+        k_ += 1
+        o = add("LIB_%02d" % k_, shp.copy(), C_STEEL, g_lib, ref)
+        BOM[ref]["lib"] = o.Name
+        if GUI and o.ViewObject:
+            o.ViewObject.Visibility = False
+    for ref, shp in ((u"Porca de rebite M5 (alumínio, aba 0,5–3 mm)", rn),):
+        if ref in BOM and not BOM[ref]["lib"]:
+            k_ += 1
+            o = add("LIB_%02d" % k_, shp.copy(), C_STEEL, g_lib, ref)
+            BOM[ref]["lib"] = o.Name
+            if GUI and o.ViewObject:
+                o.ViewObject.Visibility = False
+
+    # ---------------- lista de fixações e cabos em CSV ao lado da macro
+    try:
+        import io
+        _here = os.path.dirname(os.path.abspath(__file__))
+        with io.open(os.path.join(_here, "lista_fixacoes_cabos_v3.csv"), "w", encoding="utf-8-sig") as f_:
+            f_.write(u"Referência;Quantidade\n")
+            for ref in sorted(BOM):
+                f_.write(u"%s;%s\n" % (ref, ("%g" % BOM[ref]["q"]).replace(".", ",")))
+        App.Console.PrintMessage(u"Lista de fixações e cabos: lista_fixacoes_cabos_v3.csv\n")
+    except Exception as e:
+        App.Console.PrintWarning(u"Não consegui gravar o CSV: %s\n" % e)
 
 doc.recompute()
 
