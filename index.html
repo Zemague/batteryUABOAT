@@ -87,15 +87,34 @@ h3{margin:12px 0 4px;font-size:13px;color:var(--acc);font-weight:600}
 body.tab-dt #bar,body.tab-dt #hint,body.tab-dt #card{display:none}
 body.tab-mont #bar .mod,body.tab-mont #card{display:none}
 body:not(.tab-mont) #step{display:none}
+#dtmenu{display:none}
+#tabs .sm{display:none}
 @media(max-width:820px){
-  #tabs{left:8px;right:8px;top:8px;justify-content:center}
-  #side{top:auto;left:8px;right:8px;width:auto;height:46%;bottom:8px;transform:translateY(calc(100% + 20px));transition:transform .35s}
-  #side.open{transform:none}
-  #bar{left:8px;right:8px;top:58px;justify-content:flex-start}
-  #menu{display:inline-block}
-  #card,#step{left:8px;right:8px;width:auto;top:auto;bottom:8px;max-height:52%;transform:translateY(110%)}
+  #tabs{left:8px;right:8px;top:8px;padding:3px}
+  #tabs button{flex:1;text-align:center;padding:8px 4px;font-size:13px;white-space:nowrap}
+  #tabs .lg{display:none}
+  #tabs .sm{display:inline}
+  #bar{left:0;right:0;top:58px;padding:0 8px;flex-wrap:nowrap;overflow-x:auto;justify-content:flex-start;gap:6px;scrollbar-width:none;pointer-events:auto}
+  #bar::-webkit-scrollbar{display:none}
+  #bar button{flex:none;min-height:34px;padding:6px 11px;font-size:12.5px}
+  #bar .sep{display:none}
+  #menu{display:inline-block;border-color:var(--acc)!important;color:var(--acc)}
+  #side{top:auto;left:8px;right:8px;width:auto;height:46vh;bottom:8px;transform:translateY(calc(100% + 20px));transition:transform .35s}
+  #side.open{transform:none;z-index:6;box-shadow:0 -10px 40px rgba(0,0,0,.6)}
+  #side header{padding:10px 14px 8px}
+  #side p{display:none}
+  #card,#step{left:8px;right:8px;width:auto;top:auto;bottom:8px;height:44vh;max-height:44vh;padding:14px 16px 0;transform:translateY(110%)}
+  #card h2,#step h2{font-size:17px}
+  #step .nav{position:sticky;bottom:0;background:#071017;border-top:1px solid var(--line);padding:10px 0 12px;margin-top:6px}
+  #card .n{padding-bottom:14px}
   #hint{display:none}
-  #dt{left:8px;right:8px;top:110px;bottom:8px}
+  #dt{left:8px;right:8px;top:58px;bottom:8px}
+  #dtbar{padding:6px!important;gap:6px}
+  #dtbar button{padding:6px 10px;font-size:12.5px}
+  #dtbar span{font-size:11.5px;width:100%}
+  #dtmenu{display:inline-block;border-color:var(--acc)!important;color:var(--acc)!important}
+  #sheetwrap{place-items:start;padding:8px}
+  #sheet{width:250vw;max-width:none}
 }
 @media (prefers-reduced-motion:reduce){#card,#step,#side{transition:none}}
 @media print{
@@ -114,7 +133,7 @@ body:not(.tab-mont) #step{display:none}
 <canvas id="c" aria-label="Modelo 3D da bateria 15S8P"></canvas>
 <nav id="tabs" class="glass" role="tablist">
   <button data-t="mod" class="on" role="tab">Modelo 3D</button>
-  <button data-t="dt" role="tab">Vistas e desenhos</button>
+  <button data-t="dt" role="tab"><span class="lg">Vistas e desenhos</span><span class="sm">Desenhos</span></button>
   <button data-t="mont" role="tab">Montagem</button>
 </nav>
 <aside id="side" class="glass">
@@ -127,7 +146,7 @@ body:not(.tab-mont) #step{display:none}
   <footer>Gerado da macro FreeCAD bateria_15S8P_v3.FCMacro. Medidas com ≈ são aproximadas.</footer>
 </aside>
 <div id="bar">
-  <button id="menu">Lista</button>
+  <button id="menu">Componentes</button>
   <button id="bx" class="mod">Desmontar</button>
   <button id="bh">Vista inicial</button>
   <span class="sep"></span>
@@ -144,6 +163,7 @@ body:not(.tab-mont) #step{display:none}
 <section id="step" class="glass" aria-live="polite"></section>
 <section id="dt">
   <div id="dtbar" class="glass" style="padding:8px">
+    <button id="dtmenu">Componentes</button>
     <button id="dtp">Imprimir / guardar PDF (A3)</button>
     <button id="dtpng">Descarregar PNG</button>
     <span id="dtinfo">Escolhe um componente na lista, ou o conjunto geral.</span>
@@ -635,9 +655,24 @@ for (const o of objs) o.ex = explodeVec(o);
 /* ================================================================ câmara */
 let lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9];
 for (const o of objs) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], o.lo[k]); hi[k] = Math.max(hi[k], o.hi[k]); }
+const MOB = () => innerWidth <= 820;
+/* área do ecrã onde o modelo se vê (no telemóvel, entre a barra de cima e o painel de baixo) */
+function visRect() {
+  const H = innerHeight;
+  if (!MOB()) return {top: 0, bot: H, W: innerWidth, H};
+  const top = (st.tab === 'dt' ? 58 : 98);
+  const sheet = $('#card').classList.contains('show') && st.tab === 'mod' || st.tab === 'mont' && $('#step').classList.contains('show') || $('#side').classList.contains('open');
+  return {top, bot: sheet ? H * 0.54 - 8 : H, W: innerWidth, H};
+}
+function fitD(size) {
+  if (!MOB()) return Math.max(size * 1.35 / Math.tan(0.35), 140);
+  const r = visRect(), t = Math.tan(0.35);
+  return Math.max(size * 0.52 / Math.min(t * (r.bot - r.top) / r.H, t * r.W / r.H), 140);
+}
 const HOME = {t: mul(add(lo, hi), 0.5), d: 2100, yaw: -2.3, pit: 0.52};
-const cam = {t: [...HOME.t], d: HOME.d, yaw: HOME.yaw, pit: HOME.pit};
-const goal = {t: [...HOME.t], d: HOME.d, yaw: HOME.yaw, pit: HOME.pit};
+const homeG = (k = 1) => ({...HOME, t: [...HOME.t], d: (MOB() ? fitD(Math.hypot(...sub(hi, lo)) * 0.95) : HOME.d) * k});
+const st = {ex: 0, exGoal: 0, sel: null, lids: true, xray: false, hover: null, tab: 'mod', step: 0, vis: null, foc: null};
+const cam = homeG(), goal = homeG();
 let fly = null, ortho = false;
 function eye(c) { return add(c.t, mul([Math.cos(c.pit) * Math.cos(c.yaw), Math.cos(c.pit) * Math.sin(c.yaw), Math.sin(c.pit)], c.d)); }
 function persp(f, a, n, fr) { const t = 1 / Math.tan(f / 2), nf = 1 / (n - fr);
@@ -650,7 +685,6 @@ function mm(a, b) { const r = new Array(16).fill(0);
 const VIEWS = {front: [-Math.PI / 2, 0.0001], top: [-Math.PI / 2, Math.PI / 2 - 0.0005], left: [Math.PI, 0.0001], iso: [-2.3, 0.6]};
 
 /* ================================================================ estado */
-const st = {ex: 0, exGoal: 0, sel: null, lids: true, xray: false, hover: null, tab: 'mod', step: 0, vis: null, foc: null};
 let animT0 = 0;
 function setExplode(on) {
   st.exGoal = on ? 1 : 0; animT0 = performance.now();
@@ -666,7 +700,7 @@ function bboxOf(list, useTo) {
 function fitTo(list, keepDir) {
   const [a, b] = bboxOf(list, true);
   const c = mul(add(a, b), 0.5), size = Math.max(Math.hypot(...sub(b, a)), 60);
-  flyTo({t: c, d: Math.max(size * 1.35 / Math.tan(0.35), 140), yaw: keepDir ? cam.yaw : -2.3, pit: keepDir ? cam.pit : 0.55});
+  flyTo({t: c, d: fitD(size), yaw: keepDir ? cam.yaw : -2.3, pit: keepDir ? cam.pit : 0.55});
 }
 function flyTo(g) { fly = {t0: performance.now(), dur: 1100, a: {...cam, t: [...cam.t]}, b: g}; }
 function cardHTML(c) {
@@ -677,18 +711,18 @@ function cardHTML(c) {
     <div class="n">${c.objs.length} ${c.objs.length === 1 ? 'objeto' : 'objetos'} no modelo · <a href="#" class="todt" style="color:var(--acc)">ver desenho técnico</a></div>`;
 }
 function select(c, fromTree) {
-  if (st.tab === 'dt') { drawSheet(c || GEN); markTree(c); return; }
+  if (st.tab === 'dt') { drawSheet(c || GEN); markTree(c); if (MOB()) $('#side').classList.remove('open'); return; }
   st.sel = c; markTree(c);
-  if (!c) { $('#card').classList.remove('show'); return; }
+  if (!c) { $('#card').classList.remove('show'); if (MOB() && st.tab === 'mod') flyTo({...goal, t: [...goal.t], d: fitD(Math.hypot(...sub(hi, lo)) * 0.95)}); return; }
   if (!st.exGoal) setExplode(true);
   for (const o of objs) { o.from = [...o.off]; o.to = o.ex; }
-  fitTo(c.objs, false);
   const card = $('#card');
   card.innerHTML = cardHTML(c);
   card.querySelector('.x').onclick = () => select(null);
   card.querySelector('.todt').onclick = e => { e.preventDefault(); setTab('dt'); select(c); };
-  card.classList.add('show');
-  if (fromTree && innerWidth <= 820) $('#side').classList.remove('open');
+  card.classList.add('show'); card.scrollTop = 0;
+  if (MOB()) $('#side').classList.remove('open');
+  fitTo(c.objs, false);
 }
 function markTree(c) {
   document.querySelectorAll('.it').forEach(e => e.classList.toggle('on', !!c && e.dataset.id === c.id));
@@ -713,7 +747,7 @@ function buildSteps() {
 }
 $('#list').addEventListener('click', e => {
   const it = e.target.closest('.it');
-  if (it && it.dataset.s !== undefined) { goStep(+it.dataset.s); return; }
+  if (it && it.dataset.s !== undefined) { if (MOB()) $('#side').classList.remove('open'); goStep(+it.dataset.s); return; }
   if (it) { const c = it.dataset.id === 'gen' ? GEN : C.find(x => x.id === it.dataset.id);
     if (st.tab === 'dt') { select(c); return; } select(st.sel === c ? null : c, true); return; }
   const cb = e.target.closest('.cat>button'); if (cb) { const k = cb.parentElement; k.classList.toggle('open'); cb.setAttribute('aria-expanded', k.classList.contains('open')); }
@@ -745,13 +779,13 @@ function setTab(t) {
 document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => setTab(b.dataset.t));
 
 /* toolbar do modelo */
-$('#bx').onclick = () => { if (st.exGoal) { select(null); setExplode(false); flyTo({...HOME, t: [...HOME.t]}); } else { setExplode(true); flyTo({...HOME, t: [...HOME.t], d: 2900}); } };
-$('#bh').onclick = () => { if (st.tab === 'mod') { select(null); setExplode(false); } flyTo({...HOME, t: [...HOME.t]}); };
+$('#bx').onclick = () => { if (st.exGoal) { select(null); setExplode(false); flyTo(homeG()); } else { setExplode(true); flyTo(homeG(1.38)); } };
+$('#bh').onclick = () => { if (st.tab === 'mod') { select(null); setExplode(false); } flyTo(homeG()); };
 $('#bl').onclick = () => { st.lids = !st.lids; $('#bl').classList.toggle('on', st.lids); };
 $('#br').onclick = () => { st.xray = !st.xray; $('#br').classList.toggle('on', st.xray); };
 $('#bo').onclick = () => { ortho = !ortho; $('#bo').classList.toggle('on', ortho); };
 document.querySelectorAll('#bar [data-v]').forEach(b => b.onclick = () => { const [y, p] = VIEWS[b.dataset.v]; flyTo({t: [...goal.t], d: goal.d, yaw: y, pit: p}); });
-$('#menu').onclick = () => $('#side').classList.toggle('open');
+$('#menu').onclick = $('#dtmenu').onclick = () => $('#side').classList.toggle('open');
 addEventListener('keydown', e => {
   if (e.target === $('#q')) return;
   if (st.tab === 'mont') { if (e.key === 'ArrowRight') goStep(st.step + 1); if (e.key === 'ArrowLeft') goStep(st.step - 1); return; }
@@ -771,7 +805,8 @@ function goStep(i) {
   st.foc = new Set(cur);
   document.querySelectorAll('#list .it').forEach(e => e.classList.toggle('on', +e.dataset.s === i));
   const it = document.querySelector(`#list .it[data-s="${i}"]`); if (it) it.scrollIntoView({block: 'nearest'});
-  if (cur.length) fitTo(cur, false); else flyTo({...HOME, t: [...HOME.t]});
+  $('#step').classList.add('show');
+  if (cur.length) fitTo(cur, false); else flyTo(homeG());
   const li = a => a && a.length ? `<ul>${a.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '';
   $('#step').innerHTML = `<div class="k">Passo ${i} de ${STEPS.length - 1}</div><h2>${esc(s.t)}</h2>
     <div>${(s.who || []).map(w => `<span class="who">${esc(w)}</span>`).join('')}</div>
@@ -795,10 +830,13 @@ cv.addEventListener('pointerdown', e => {
   drag = {x: e.clientX, y: e.clientY, pan: e.button === 2 || e.button === 1 || e.shiftKey}; moved = 0; cv.classList.add('drag'); fly = null;
 });
 cv.addEventListener('pointermove', e => {
-  if (!drag) { hoverPick(e); return; }
+  if (!drag) { if (e.pointerType === 'mouse') hoverPick(e); return; }
   const prev = pts.get(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]);
-  if (pts.size === 2) { const [a, b] = [...pts.values()]; const d = Math.hypot(a[0] - b[0], a[1] - b[1]);
-    if (drag.pd) goal.d = Math.min(Math.max(goal.d * drag.pd / d, 40), 9000); drag.pd = d; moved += 10; return; }
+  if (pts.size === 2) { const [a, b] = [...pts.values()]; const d = Math.hypot(a[0] - b[0], a[1] - b[1]), mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2;
+    if (drag.pd) { goal.d = Math.min(Math.max(goal.d * drag.pd / d, 40), 9000);
+      const e0 = eye(cam), z = nrm(sub(e0, cam.t)), x = nrm(crs([0, 0, 1], z)), y = crs(z, x), k = goal.d * 0.0018;
+      goal.t = add(goal.t, add(mul(x, -(mx - drag.mx) * k), mul(y, (my - drag.my) * k))); }
+    drag.pd = d; drag.mx = mx; drag.my = my; moved += 10; return; }
   const dx = e.clientX - (prev ? prev[0] : drag.x), dy = e.clientY - (prev ? prev[1] : drag.y); moved += Math.abs(dx) + Math.abs(dy);
   if (drag.pan) { const e0 = eye(cam), z = nrm(sub(e0, cam.t)), x = nrm(crs([0, 0, 1], z)), y = crs(z, x), k = goal.d * 0.0011;
     goal.t = add(goal.t, add(mul(x, -dx * k), mul(y, dy * k))); }
@@ -914,7 +952,7 @@ function draw(pickMode, list) {
   }
   gl.bindVertexArray(null);
 }
-function resize() { const dpr = Math.min(devicePixelRatio || 1, 2), w = Math.round(cv.clientWidth * dpr), h = Math.round(cv.clientHeight * dpr);
+function resize() { const dpr = Math.min(devicePixelRatio || 1, MOB() ? 1.5 : 2), w = Math.round(cv.clientWidth * dpr), h = Math.round(cv.clientHeight * dpr);
   if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; } }
 let lastT = 0;
 function frame(now) {
@@ -938,7 +976,9 @@ function frame(now) {
   const asp = cv.width / Math.max(cv.height, 1);
   const upv = Math.abs(cam.pit) > 1.56 ? [Math.cos(cam.yaw + Math.PI), Math.sin(cam.yaw + Math.PI), 0] : [0, 0, 1];
   const hh = cam.d * Math.tan(0.35);
-  VP = mm(ortho ? orth(-hh * asp, hh * asp, -hh, hh, -cam.d * 20, cam.d * 20) : persp(0.7, asp, Math.max(cam.d * 0.02, 2), cam.d * 12), look(EYE, cam.t, upv));
+  const vr = visRect(), ty = 1 - (vr.top + vr.bot) / vr.H;
+  const TY = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,ty,0,1];
+  VP = mm(TY, mm(ortho ? orth(-hh * asp, hh * asp, -hh, hh, -cam.d * 20, cam.d * 20) : persp(0.7, asp, Math.max(cam.d * 0.02, 2), cam.d * 12), look(EYE, cam.t, upv)));
   if (st.tab !== 'dt') { gl.viewport(0, 0, cv.width, cv.height); draw(false); }
   requestAnimationFrame(frame);
 }
