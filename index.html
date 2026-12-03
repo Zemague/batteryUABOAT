@@ -2243,7 +2243,8 @@ function proj(p) {
 function balloons() {
   let ps = (st.parts || []).filter(p => p.anchor); if (ps.length > 12) ps = ps.filter(p => !p.fix);
   const B = $('#balloons'), L = $('#lead');
-  if (B.childElementCount !== ps.length) B.innerHTML = ps.map(p => `<div>${p.n}</div>`).join('');
+  const key = ps.map(p => p.n).join(',');
+  if (B.dataset.k !== key) { B.dataset.k = key; B.innerHTML = ps.map(p => `<div>${p.n}</div>`).join(''); }
   const pts = ps.map(p => proj(add(p.anchor.p, p.anchor.o.off)));
   const ok = pts.filter(Boolean); if (!ok.length) { L.innerHTML = ''; return; }
   const cx = ok.reduce((a, q) => a + q[0], 0) / ok.length, cy = ok.reduce((a, q) => a + q[1], 0) / ok.length;
