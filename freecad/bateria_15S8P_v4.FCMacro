@@ -299,6 +299,7 @@ def wire(pts, d):
     return Part.makeCompound(sh)
 
 C_ORANGE = (1.00, 0.45, 0.00)
+C_LV = (1.00, 0.84, 0.00)      # cablagem de sinal / baixa tensão (BMS, comando, 12 V) a amarelo
 C_RUBBER = (0.08, 0.08, 0.08)
 C_YELLOW = (1.00, 0.82, 0.00)
 C_PTFE = (0.97, 0.97, 0.97)
@@ -551,20 +552,31 @@ cable("DCDC_pos", u"DC-DC + 2,5 mm²: barramento + → fusível 15 A",
 cable("DCDC_pos_2", u"DC-DC + 2,5 mm²: fusível → conversor", [P3(FD[0], -90, 10), P3(DC[1], -90, 10)], D25, C_RED, g_aux)
 cable("DCDC_neg", u"DC-DC − 2,5 mm²: barramento − → conversor",
       [P3(90, yBN, zST), P3(90, yBN, 80), P3(90, -132, 80), P3(90, -132, 25), P3(90, DC[2], 25)], D25, C_BLACK, g_aux)
-cable("Aux12_BMS", u"12 V (0,5 mm²): DC-DC → alimentação do Orion",
-      [P3(DC[0], -100, 25), P3(14, -100, 25), P3(14, -55, 25), P3(OB[0], -55, 25)], DCTL, C_ORANGE, g_aux)
+# ---------------- fichas do Orion Jr. 2 (aberturas medidas no STEP Ewert, topo da caixa)
+ORX = (OB[0] + OB[1]) / 2
+OR_Y = OB[3] - 18.2                                      # eixo das fichas (Y)
+OR_TAP = (ORX - 33.1, OR_Y, OB[5] + 14.2)                # ficha das células + sensor de corrente (Molex 39-01-2180)
+OR_IO = (ORX + 45.5, OR_Y, OB[5] + 11.2)                 # I/O principal 20 pinos (JST PADP-20V-1-S)
+OR_SER = (ORX + 14.8, OR_Y, OB[5])                       # RS232 DB-9 (não usado: tampa)
+
+cable("Aux12_BMS", u"12 V READY (2 × 0,5 mm²: pino 2 READY + pino 6 GND): DC-DC → I/O principal do Orion · fusível ≤ 3 A",
+      [P3(DC[0], -100, 25), P3(14, -100, 25), P3(14, -67, 25), P3(OR_IO[0] - 7, -67, 25), P3(OR_IO[0] - 7, -67, 122),
+       P3(OR_IO[0] - 7, OR_Y, 122), P3(OR_IO[0] - 7, OR_Y, OR_IO[2])], 3.0, C_LV, g_aux)
 cable("Aux12_LTW", u"12 V (0,5 mm²): DC-DC → conector LTW da organização (REQ_184)",
-      [P3(DC[0], -110, 30), P3(9, -110, 30), P3(9, -275, 30), P3(LT[0], -275, 30), P3(LT[0], YO[0] + 28.5, LT[1])], DCTL, C_ORANGE, g_aux)
+      [P3(DC[0], -110, 30), P3(9, -110, 30), P3(9, -275, 30), P3(LT[0], -275, 30), P3(LT[0], YO[0] + 28.5, LT[1])], DCTL, C_LV, g_aux)
 cable("Cmd_KR_sinal", u"Comando (0,5 mm²): malha e-stop / kill cord / ARMAR ↔ relé K_R",
-      [P3(245, KR[2], 20), P3(245, -190, 20), P3(16, -190, 20), P3(16, -290, 20), P3(SG[0] - 8, YC_REAR, SG[1])], DCTL, C_SIG, g_aux)
-cable("Cmd_KR_Orion", u"Comando: relé K_R → pino Discharge Enable do Orion (open-drain, máx. 60 V / 175 mA)",
-      [P3(KR[0], -85, 30), P3(OB[1], -55, 30)], DCTL, C_SIG, g_aux)
-cable("Cmd_KR_EV200", u"Comando: relé K_R → bobina do EV200",
-      [P3(KR[1], -85, 30), P3(320, -176, 30), P3(320, EVB[3], 20)], DCTL, C_SIG, g_aux)
-cable("CAN_Orion_sinal", u"CAN 2.0B: Orion → conector de sinal (ecrã do piloto, aviso aos 90 %)",
-      [P3(52, OB[2], 80), P3(52, -190, 80), P3(SG[0] + 8, YC_REAR, SG[1])], DCTL, C_SIG, g_aux)
-cable("Hall_Orion", u"Sinal do sensor Hall → Orion",
-      [P3(352, HB[3], 40), P3(352, -48, 40), P3(OB[1], -48, 40)], 3.0, C_SIG, g_aux)
+      [P3(245, KR[2], 20), P3(245, -190, 20), P3(16, -190, 20), P3(16, -290, 20), P3(SG[0] - 8, YC_REAR, SG[1])], DCTL, C_LV, g_aux)
+cable("Cmd_KR_Orion", u"Comando: pino 3 Discharge Enable do Orion (open-drain, máx. 60 V / 175 mA) → bobina do relé K_R",
+      [P3(KR[0], -85, 30), P3(200, -85, 30), P3(200, -85, 70), P3(OR_IO[0] - 3, -85, 70), P3(OR_IO[0] - 3, -85, 122), P3(OR_IO[0] - 3, OR_Y, 122),
+       P3(OR_IO[0] - 3, OR_Y, OR_IO[2])], DCTL, C_LV, g_aux)
+cable("Cmd_KR_EV200", u"Comando: relé K_R → bobina do EV200 (12 V)",
+      [P3(KR[1], -85, 30), P3(320, -176, 30), P3(320, EVB[3], 20)], DCTL, C_LV, g_aux)
+cable("CAN_Orion_sinal", u"CAN 2.0B (par entrançado, pinos 19 CAN_L / 20 CAN_H): Orion → conector de sinal (ecrã do piloto, aviso aos 90 %)",
+      [P3(OR_IO[0] + 3, OR_Y, OR_IO[2]), P3(OR_IO[0] + 3, OR_Y, 131), P3(OR_IO[0] + 3, -75, 131), P3(52, -75, 131),
+       P3(52, -75, 80), P3(52, -190, 80), P3(SG[0] + 8, YC_REAR, SG[1])], DCTL, C_LV, g_aux)
+cable("Hall_Orion", u"Sensor de corrente (4 fios: +5 V, canal alto, GND, canal baixo) → ficha das células do Orion · ≈ 430 mm (manual: < 18\" / 457 mm)",
+      [P3(352, HB[3], 40), P3(352, -46, 40), P3(352, -46, 25), P3(201, -46, 25), P3(201, -63, 25), P3(OR_TAP[0] + 21, -63, 25),
+       P3(OR_TAP[0] + 21, -63, 127), P3(OR_TAP[0] + 21, OR_Y, 127), P3(OR_TAP[0] + 21, OR_Y, OR_TAP[2])], 3.0, C_LV, g_aux)
 
 # ---------------- cablagem de balanceamento: um fio por nó série (16) até ao Orion
 X_STUB, X_HARN = Le - 2.0, Le + CH_W - WALL - 4.0
@@ -580,11 +592,14 @@ nodes.sort()
 assert [n[0] for n in nodes] == list(range(S + 1))
 for k, y, zp in nodes:
     zr = Z_HARN0 + k * 2.2
+    xk = OR_TAP[0] - 20.6 + k * 2.5                       # cada fio sobe na sua posição da ficha
     pts = [(X_STRIP_END, y, zp), (X_STUB, y, zp), (X_STUB, y, zr), (X_HARN, y, zr),
-           (X_HARN, Y_HARN_END, zr), (OB[1], Y_HARN_END, zr)]
-    col = C_BLACK if k == 0 else C_RED if k == S else C_WIRE
-    add("Sense_%02d" % k, wire(pts, SENSE_D), col, g_sns, u"Balanceamento nó %d (%s)" % (
-        k, u"S1 −" if k == 0 else u"S%d +" % S if k == S else u"S%d/S%d" % (k, k + 1)))
+           (X_HARN, Y_HARN_END, zr), (197.5, Y_HARN_END, zr), (197.5, -60.0, zr), (xk, -60.0, zr),
+           (xk, -60.0, 124.0), (xk, OR_Y, 124.0), (xk, OR_Y, OR_TAP[2])]
+    col = C_LV
+    add("Sense_%02d" % k, wire(pts, SENSE_D), col, g_sns, u"Balanceamento nó %d (%s) → ficha das células do Orion%s" % (
+        k, u"S1 −" if k == 0 else u"S%d +" % S if k == S else u"S%d/S%d" % (k, k + 1),
+        u" (pinos 8 e 9− em ponte)" if k == 8 else u" (pinos 15 e 16 em ponte)" if k == S else u""))
     WIRES.append(("Sense_%02d" % k, pts[3:], SENSE_D))
 Z_HARN1 = Z_HARN0 + S * 2.2
 assert Z_HARN0 - SENSE_D > zr1, "cablagem a cruzar a barra de retorno"
@@ -1140,12 +1155,13 @@ if DETALHE:
     orion = [box(ob[0] + 10.5, ob[1] - 10.5, oy0, oy1, ob[4], ob[5]),
              box(ob[0] + 9.5, ob[1] - 9.5, oy0 + 4, oy1, ob[4] + 4, ob[5] - 4)]
     setshape("BMS_Orion_Jr2", Part.makeCompound(orion))
-    con = [box(ob[0] + 20, ob[0] + 54, oy0 + 12, oy0 + 26, ob[5], ob[5] + 12),
-           box(ob[0] + 62, ob[0] + 96, oy0 + 12, oy0 + 26, ob[5], ob[5] + 12),
-           box(ob[0] + 110, ob[0] + 140, oy0 + 12, oy0 + 26, ob[5], ob[5] + 12),
-           box(ob[0] + 150, ob[0] + 166, oy0 + 12, oy0 + 26, ob[5], ob[5] + 10)]
+    con = [box(OR_TAP[0] - 23.0, OR_TAP[0] + 23.5, OR_Y - 5.3, OR_Y + 5.3, ob[5], OR_TAP[2]),          # células + corrente
+           box(OR_TAP[0] - 3.0, OR_TAP[0] + 3.0, OR_Y + 5.3, OR_Y + 7.0, ob[5] + 6, OR_TAP[2] - 2),       # trinco
+           box(OR_IO[0] - 9.5, OR_IO[0] + 9.5, OR_Y - 4.3, OR_Y + 4.3, ob[5], OR_IO[2]),                  # I/O principal
+           box(OR_SER[0] - 15.0, OR_SER[0] + 15.0, OR_Y - 5.0, OR_Y + 5.0, ob[5], ob[5] + 3.0)]           # tampa DB-9
     add("BMS_Orion_conectores", Part.makeCompound(con), C_BLACK, g_det,
-        u"Orion Jr. 2 · fichas: 2 × tomadas de células (TE 1318389-1), I/O principal (TE 1376360-1), sensor Hall")
+        u"Orion Jr. 2 · fichas (manual Ewert): células 1–16 + sensor de corrente (Molex 39-01-2180), "
+        u"I/O principal 20 pinos (JST PADP-20V-1-S), RS232 DB-9 com tampa")
     add("BMS_Orion_etiqueta", Part.makeCompound([box(ob[0] + 30, ob[1] - 30, oy0 - 0.3, oy0, ob[4] + 30, ob[5] - 25),
                                                  cyl(2.0, 1.0, (ob[1] - 15, oy0, ob[5] - 12), (0, -1, 0))]), C_WIRE, g_det,
         u"Orion Jr. 2 · etiqueta e LED de estado")
