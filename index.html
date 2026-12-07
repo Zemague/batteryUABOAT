@@ -1821,7 +1821,7 @@ function vidCheck() {
     document.querySelectorAll('.vid.off').forEach(e => { e.outerHTML = vidHTML(); });
   }).catch(() => setTimeout(vidCheck, 60000));
 }
-if (location.protocol.startsWith('http')) vidCheck();
+if (location.protocol.startsWith('http')) vidCheck(); else VID_OK = true;   // ficheiro local: o MP4 está ao lado
 const AXI = {x: 0, y: 1, z: 2};
 function plate(B, p) {
   const ai = AXI[p.ax], o = [0, 1, 2].filter(k => k !== ai), b = p.b;
